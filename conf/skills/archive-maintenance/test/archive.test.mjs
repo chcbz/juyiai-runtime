@@ -9,7 +9,7 @@ const hash = text => createHash('sha256').update(text).digest('hex')
 const source = text => ({ workId:'fixture-book',editionId:'edition-fixture',title:'测试底本',sourceName:'fixture.txt',sourceRights:'synthetic fixture',sourceText:text,sourceSha256:hash(text) })
 test('native instruction package has version and no legacy execution manifest',()=>{
  const text=readFileSync(new URL('../SKILL.md',import.meta.url),'utf8')
- assert.match(text,/name: archive-maintenance\n/);assert.match(text,/version: "2.0.0"/)
+ assert.match(text,/name: archive-maintenance\n/);assert.match(text,/version: "2.0.1"/)
  assert.equal(existsSync(new URL('../manifest.json',import.meta.url)),false)
 })
 test('deterministic Chinese chapters, preface and exact source digest',()=>{
@@ -39,4 +39,24 @@ test('stdin CLI emits only actual parsed JSON, with no inherited credentials nee
  const s=source('第一回 测试\n真实正文。')
  const r=spawnSync(process.execPath,[fileURLToPath(new URL('../scripts/build-archive.mjs',import.meta.url))],{input:JSON.stringify(s),encoding:'utf8',env:{}})
  assert.equal(r.status,0,r.stderr);assert.deepEqual(JSON.parse(r.stdout),buildArchive(s))
+})
+
+test('fixed job lookup only reads the bound domain and closes on denial', () => {
+ const script=fileURLToPath(new URL('../scripts/read-job.py',import.meta.url))
+ const result=spawnSync('python3',['-I','-B','-c',`
+import io,json,runpy,sys
+read=runpy.run_path(sys.argv[1])['read_job']
+class Conn:
+ def request(self,method,path,data,headers):
+  assert (method,path,json.loads(data))==('POST','/archive-jobs/lookup',{'jobId':'job1'})
+ def getresponse(self):
+  r=io.BytesIO(b'{"active":true}');r.status=self.status;return r
+ def close(self):self.closed=True
+c=Conn();c.status=200;assert read('job1',c)=={'active':True} and c.closed
+c.status=403;c.closed=False
+try:read('job1',c)
+except ValueError:assert c.closed
+else:raise AssertionError('unexpected success')
+`,script],{encoding:'utf8'})
+ assert.equal(result.status,0,result.stderr)
 })
