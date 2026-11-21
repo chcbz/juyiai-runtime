@@ -2,7 +2,7 @@
  * document formats. Original bytes remain the authority; PNG is a derivative. */
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { ImageMagick, MagickFormat, MagickGeometry, MagickColors, Gravity, initializeImageMagick } from '../vendor/magick.mjs'
+import { ImageMagick, MagickFormat, MagickGeometry, MagickColors, MagickColor, AlphaAction, Gravity, ColorType, ColorSpace, initializeImageMagick } from '../vendor/magick.mjs'
 
 await initializeImageMagick(readFileSync(new URL('../vendor/magick.wasm', import.meta.url)))
 export const IMAGE_INPUT_EXTENSIONS = Object.freeze({
@@ -73,7 +73,7 @@ export function normalizeImageInput(bytes, declaredMime) {
 }
 
 // Output-only normalization: preserve the source/effect PNG and input identities.
-export const IMAGE_OUTPUT_TRANSFORM_ID = 'magick-wasm-0.0.45-contain-transparent-png-v1'
+export const IMAGE_OUTPUT_TRANSFORM_ID = 'magick-wasm-0.0.45-explicit-edge-background-png-v3'
 export function parseImageOutputSize(size) {
   if (size === undefined) return null
   if (typeof size !== 'string' || !/^[1-9][0-9]*x[1-9][0-9]*(?![\s\S])/.test(size))
@@ -83,13 +83,70 @@ export function parseImageOutputSize(size) {
     fail('SKILL_IMAGE_SIZE_INVALID', '图片尺寸超出可准确表示的整数范围')
   return { width, height }
 }
-export function resizeImageOutput(bytes, size) {
+// Validate before a potentially paid request; never infer these choices from prompt text.
+export function parseImageOutputOptions(size, fit, background, tolerance) {
+  if (size === undefined && (fit !== undefined || background !== undefined || tolerance !== undefined))
+    fail('IMAGE_ARGUMENT_INVALID', '尺寸处理方式和背景须与 --size 一起使用')
+  fit ??= 'contain'
+  background ??= 'transparent'
+  if (!['contain', 'cover', 'stretch'].includes(fit))
+    fail('SKILL_IMAGE_FIT_INVALID', '尺寸处理方式须为 contain、cover 或 stretch')
+  background = ({ white: '#ffffff', black: '#000000' })[background] || background
+  if (background !== 'transparent' && !/^#[0-9a-fA-F]{6}(?![\s\S])/.test(background))
+    fail('SKILL_IMAGE_BACKGROUND_INVALID', '背景须为 transparent、white、black 或 #RRGGBB')
+  if (tolerance !== undefined && (background === 'transparent' || !/^(0|[1-9][0-9]{0,2})$/.test(String(tolerance)) || Number(tolerance) > 255))
+    fail('SKILL_IMAGE_BACKGROUND_INVALID', '背景容差须为0至255的整数，且须显式指定实色背景与尺寸')
+  return { fit, background, ...(tolerance === undefined ? {} : { backgroundTolerance: Number(tolerance) }) }
+}
+// Opt-in connected-colour cleanup, NOT semantic segmentation. Only pixels
+// within the caller's exact channel tolerance and connected to an image edge
+// are changed. Enclosed highlights and every non-mask pixel remain untouched.
+function normalizeEdgeBackground(image, background, tolerance) {
+  image.colorSpace = ColorSpace.sRGB
+  image.colorType = ColorType.TrueColor
+  const target = [1, 3, 5].map(offset => parseInt(background.slice(offset, offset + 2), 16))
+  image.getPixels(pixels => {
+    const { width, height, channelCount: channels } = image
+    const raw = new Uint8Array(pixels.getArea(0, 0, width, height))
+    const visited = new Uint8Array(width * height), queue = new Uint32Array(width * height)
+    let head = 0, tail = 0
+    const enqueue = index => {
+      if (visited[index]) return
+      visited[index] = 1
+      const offset = index * channels
+      if (target.some((value, channel) => Math.abs(raw[offset + channel] - value) > tolerance)) return
+      for (let channel = 0; channel < 3; channel++) raw[offset + channel] = target[channel]
+      queue[tail++] = index
+    }
+    for (let x = 0; x < width; x++) { enqueue(x); enqueue((height - 1) * width + x) }
+    for (let y = 0; y < height; y++) { enqueue(y * width); enqueue(y * width + width - 1) }
+    while (head < tail) {
+      const index = queue[head++], x = index % width
+      if (x > 0) enqueue(index - 1)
+      if (x + 1 < width) enqueue(index + 1)
+      if (index >= width) enqueue(index - width)
+      if (index + width < visited.length) enqueue(index + width)
+    }
+    pixels.setArea(0, 0, width, height, raw)
+  })
+}
+export function resizeImageOutput(bytes, size, { fit = 'contain', background = 'transparent', backgroundTolerance } = {}) {
   if (!size) return bytes
   try {
     return ImageMagick.read(bytes, MagickFormat.Png, image => {
       image.autoOrient()
-      image.resize(size.width, size.height)
-      image.extent(new MagickGeometry(size.width, size.height), Gravity.Center, MagickColors.Transparent)
+      const geometry = new MagickGeometry(size.width, size.height)
+      geometry.fillArea = fit === 'cover'
+      geometry.ignoreAspectRatio = fit === 'stretch'
+      image.resize(geometry)
+      const color = background === 'transparent' ? MagickColors.Transparent : new MagickColor(background)
+      image.extent(new MagickGeometry(size.width, size.height), Gravity.Center, color)
+      // A requested solid background covers both padding and existing transparent pixels.
+      if (background !== 'transparent') {
+        image.backgroundColor = color
+        image.alpha(AlphaAction.Remove)
+      }
+      if (backgroundTolerance !== undefined) normalizeEdgeBackground(image, background, backgroundTolerance)
       for (const name of ['date:create', 'date:modify', 'date:timestamp']) image.removeAttribute(name)
       image.settings.setDefine(MagickFormat.Png, 'exclude-chunks', 'date,time')
       return image.write(MagickFormat.Png, data => Buffer.from(data))
