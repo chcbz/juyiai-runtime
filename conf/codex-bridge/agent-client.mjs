@@ -85,7 +85,7 @@ import {
 } from './juyiting-typed-outcome.mjs'
 import { TypedUserReplyStreamDecoder } from './juyiting-typed-outcome-stream.mjs'
 import { TypedInspectionMaterializer, recoverTypedInspection, resolveTypedInspectionRequest, runTypedInspection } from './typed-inspection-runtime.mjs'
-import { TypedInspectionProfileRuntime } from './typed-inspection-profile.mjs'
+import { TypedInspectionProfileRuntime, TextDiscussionProfileRuntime } from './typed-inspection-profile.mjs'
 export { buildContextEnvelope, buildChatDispatchAck, validateChatDispatch, PersistentChatInbox, ChatAckOutbox, FairLaneScheduler, buildThreadKey, chatTaskAuthorityDigest, ThreadBindingStore, prepareChatWorkdir, AppServerAdapter, measureCodexAppServerBinary, verifyHostedWireContract, buildNativeBountyExecutionDeclaration, TypedInspectionMaterializer, resolveTypedInspectionRequest }
 
 const AGENT_RELEASE_ROOT = dirname(fileURLToPath(import.meta.url))
@@ -4158,10 +4158,10 @@ export const runtimeReadyCommandTypes = state => {
 }
 
 export const buildAgentRegistrationPayload = (profile, nativeRuntime = null, online = false, appServerAdapter = null,
-  typedInspectionProfileRuntime = null, controlledImageV3Runtime = null, skillRegistry = null, nativeExecutionProfileRuntime = null) => {
+  typedInspectionProfileRuntime = null, controlledImageV3Runtime = null, skillRegistry = null, nativeExecutionProfileRuntime = null, textDiscussionProfileRuntime = null) => {
   const typedDeliberation = buildTypedDeliberationDeclaration(profile, appServerAdapter)
   const typedInspection = typedInspectionProfileRuntime?.declaration?.() || null
-  const discussionCost = online ? typedInspectionProfileRuntime?.discussionCostConfiguration?.() : null
+  const discussionCost = online ? textDiscussionProfileRuntime?.discussionCostConfiguration?.() : null
   const nativeExecution = online && profile.workspaceFileApiOrigin && profile.workspaceFileRootDir
     ? nativeExecutionProfileRuntime?.nativeExecutionDeclaration?.() : null
   // Reuse the existing measured config readback; no filesystem read or model call on publication.
@@ -4197,7 +4197,7 @@ export const publishTypedInspectionReadiness = (profile, state, { registerFn = r
   // Text-discussion measurement is independent of material carrier readiness.
   // Publish it through the same acknowledged registration, never through presence alone.
   if (!state?.typedInspectionProfileRuntime?.declaration?.()
-      && !state?.typedInspectionProfileRuntime?.discussionCostConfiguration?.()
+      && !state?.textDiscussionProfileRuntime?.discussionCostConfiguration?.()
       && !state?.nativeExecutionProfileRuntime?.nativeExecutionDeclaration?.()) return false
   if (!publishMeasuredRuntimeCapabilities(profile, state, { registerFn })) return false
   return sendStatusFn(profile, busyFn(profile) ? 'busy' : 'online') === true
@@ -4280,7 +4280,7 @@ const registerAgent = profile => {
   const envelope = buildProtocolEnvelope(
     MESSAGE_TYPES.AGENT_REGISTER, buildAgentRegistrationPayload(
       profile, state.nativeBountyExecutionRuntime, state.ws?.readyState === WebSocketClient.OPEN,
-      state.appServerAdapter, state.typedInspectionProfileRuntime, state.controlledImageV3SourceRuntime, state.skillRegistry, state.nativeExecutionProfileRuntime
+      state.appServerAdapter, state.typedInspectionProfileRuntime, state.controlledImageV3SourceRuntime, state.skillRegistry, state.nativeExecutionProfileRuntime, state.textDiscussionProfileRuntime
     ), profile
   )
   return sendRegistrationWithAckObservation({
@@ -5584,6 +5584,35 @@ export const createNativeExecutionRuntime = (profile, { scopeDirectory, forbidde
   })
 }
 
+/** Text-only capture has its own HOME and measured owner, including on subjects
+ * with LOCAL_FILE materials or without any input-carrier declaration. */
+export const createTextDiscussionRuntime = (profile, { scopeDirectory, forbidden = [], Runtime = TextDiscussionProfileRuntime } = {}) => {
+  if (profile.chatEngine !== 'app-server' || !profile.workspaceFileRootDir) return null
+  const configured = nativeExecutionProfile(profile)
+  if (!configured.typedInspectionProviderId || !configured.typedInspectionProviderBaseUrl
+      || configured.typedInspectionProviderNetwork !== 'restricted-proxy') return null
+  const root = resolve(profile.workspaceFileRootDir, '.discussion-runtime', scopeDirectory)
+  return new Runtime({ profile: configured, materializerRoot: resolve(root, 'probes'), stateRoot: resolve(root, 'state'),
+    bwrapBin: profile.typedInspectionBwrapBin, forbidden })
+}
+
+export const ensureTextDiscussionProfile = (state, { publish = publishTypedInspectionReadiness } = {}) => {
+  if (!state || state.disposed || state.profileClosing || !state.textDiscussionProfileRuntime) return Promise.resolve(null)
+  if (!state.textDiscussionProfilePromise) {
+    const runtime = state.textDiscussionProfileRuntime
+    state.textDiscussionProfilePromise = Promise.resolve().then(async () => {
+      if (state.disposed || state.profileClosing) return null
+      await runtime.measure()
+      return state.disposed || state.profileClosing ? null : runtime.discussionCostConfiguration()
+    }).catch(error => {
+      state.textDiscussionProfileFailure = { code: error.code || 'CHAT_METERED_PROFILE_UNAVAILABLE' }
+      console.warn(`text discussion profile unavailable | profile=${state.profile.profileId} | code=${state.textDiscussionProfileFailure.code}`)
+      return null
+    }).finally(() => { if (!state.disposed && !state.profileClosing) publish(state.profile, state) })
+  }
+  return state.textDiscussionProfilePromise
+}
+
 /** One startup observation; registration and work consume the same owner. */
 export const ensureNativeExecutionProfile = (state, { initializeToolchain = initializeNativeToolchain,
   publish = publishTypedInspectionReadiness } = {}) => {
@@ -5688,6 +5717,14 @@ const createProfileState = (profile, profileConfig = config, { deferNativeStartu
     nativeExecutionProfileFailure = { code: error.code || 'NATIVE_EXECUTION_PROFILE_UNAVAILABLE' }
     console.warn(`native execution profile unavailable | profile=${profile.profileId} | code=${nativeExecutionProfileFailure.code}`)
   }
+  let textDiscussionProfileRuntime = null, textDiscussionProfileFailure = null
+  try { textDiscussionProfileRuntime = createTextDiscussionRuntime(profile, {
+    scopeDirectory: safeProfileDirectory(profile),
+    forbidden: [profile.codexHome, profile.codexWorkdir, chatWorkdir, workspacePolicy?.root, workspacePolicy?.repository]
+  }) } catch (error) {
+    textDiscussionProfileFailure = { code: error.code || 'CHAT_METERED_PROFILE_UNAVAILABLE' }
+    console.warn(`text discussion profile unavailable | profile=${profile.profileId} | code=${textDiscussionProfileFailure.code}`)
+  }
   const typedInspectionNativeInputAdapters = {
     localImage: { supportedMimeTypes: ['image/png'], toNativeInput: ({ path }) => ({ type: 'localImage', path }) },
     localAudio: { supportedMimeTypes: ['audio/wav'], toNativeInput: ({ path }) => ({ type: 'localAudio', path }) }
@@ -5748,6 +5785,9 @@ const createProfileState = (profile, profileConfig = config, { deferNativeStartu
     chatWorkdir,
     typedInspectionMaterializer,
     typedInspectionProfileRuntime,
+    textDiscussionProfileRuntime,
+    textDiscussionProfileFailure,
+    textDiscussionProfilePromise: null,
     nativeExecutionProfileRuntime,
     nativeExecutionProfileFailure,
     typedInspectionProfilePromise: null,
@@ -5799,11 +5839,13 @@ const createProfileState = (profile, profileConfig = config, { deferNativeStartu
     await state.typedInspectionProfilePromise
     return state.typedInspectionProfileRuntime
   }
+  state.ensureTextDiscussionProfile = () => ensureTextDiscussionProfile(state)
   state.ensureNativeExecutionProfile = () => ensureNativeExecutionProfile(state)
   if (!deferNativeStartup) {
     // Serialize local probes, but a failed/absent materials capability cannot
     // suppress native execution measurement or turn it into a materials grant.
     void state.ensureTypedInspectionProfile().finally(() => state.ensureNativeExecutionProfile())
+      .finally(() => state.ensureTextDiscussionProfile())
   }
   if (profile.chatEngine === 'app-server') {
     const isCurrent = () => !state.disposed && (!profileStates.has(profileStateKey(profile)) || getProfileState(profile) === state)
@@ -5900,7 +5942,7 @@ const createProfileState = (profile, profileConfig = config, { deferNativeStartu
         && transport?.ready?.() && transport.headers()['X-Agent-Session-Generation'] === generation
       if (Object.hasOwn(message.contextSnapshot?.facts || {}, 'taskUsageCapture')) {
         if (!current()) throw new AgentProtocolError('CHAT_METERED_ROUTE_UNAVAILABLE', 'Current device session required')
-        return runClaimedDiscussion(profile, message, { controls, runtime:state.typedInspectionProfileRuntime, current,
+        return runClaimedDiscussion(profile, message, { controls, runtime:state.textDiscussionProfileRuntime, current,
           bindingStore:threadBindingStore, catalog:{ apiOrigin:profile.runtimeApiOrigin, nativeFetch:transport.nativeFetch } })
       }
       // Attached-material sessions already have their own isolated adapter. They do not
@@ -6168,6 +6210,7 @@ const disposeProfileStateOnce = async (state, reason) => {
   await state.typedInspectionProfilePromise
   await state.nativeExecutionProfilePromise
   await disposeAppServerState(state, { timeoutMs: 5000 })
+  await state.textDiscussionProfileRuntime?.dispose()
   await state.typedInspectionProfileRuntime?.dispose()
   await state.nativeExecutionProfileRuntime?.dispose()
   state.processor.pause()
@@ -6340,6 +6383,7 @@ export const createRuntimeExecutionHost = ({ agents, runtimeInstanceId, apiOrigi
           // Keep the entire native probe inside the existing boot gate. Otherwise
           // the next subject's synchronous measurement can starve its pending RPC.
           await observeRuntimePhase(logger, subjectKey, 'native-execution-measure', () => entry.state.ensureNativeExecutionProfile())
+          await observeRuntimePhase(logger, subjectKey, 'text-discussion-measure', () => entry.state.ensureTextDiscussionProfile())
           await observeRuntimePhase(logger, subjectKey, 'app-server-initialize', () => entry.state.ensureAppServer?.())
           return { initialized: true, authenticated: false }
         }),
@@ -6376,7 +6420,7 @@ export const createRuntimeExecutionHost = ({ agents, runtimeInstanceId, apiOrigi
           if (!catalog || !state.nativeExecutionProfileRuntime || entry.closed || state.disposed || state.profileClosing) return measuredCostProfiles([])
           const subjectConfig=readNativeSkillSubjectConfig({file:state.profile.skillExecutionConfigFile,scope:registry.scope})
           const settings=state.profile.nativeImage ?? validateNativeImageSettings(subjectConfig?.nativeImage)
-          const discussion=state.typedInspectionProfileRuntime?.discussionCostConfiguration?.()
+          const discussion=state.textDiscussionProfileRuntime?.discussionCostConfiguration?.()
           const measurements=[], prepared=[]
           for (const item of catalog.skills) {
             if (!item.enabled) continue
@@ -6420,7 +6464,7 @@ export const createRuntimeExecutionHost = ({ agents, runtimeInstanceId, apiOrigi
           try { state.ackOutbox.pendingEnvelopes(); return state.skillInstallManager.isHealthy() } catch { return false }
         },
         registrationPayload: () => ({ ...buildAgentRegistrationPayload(entry.profile, entry.state.nativeBountyExecutionRuntime,
-          true, entry.state.appServerAdapter, entry.state.typedInspectionProfileRuntime, entry.state.controlledImageV3SourceRuntime, entry.state.skillRegistry, entry.state.nativeExecutionProfileRuntime), nativeWorkNotifications: 1 }),
+          true, entry.state.appServerAdapter, entry.state.typedInspectionProfileRuntime, entry.state.controlledImageV3SourceRuntime, entry.state.skillRegistry, entry.state.nativeExecutionProfileRuntime, entry.state.textDiscussionProfileRuntime), nativeWorkNotifications: 1 }),
         readyCommandTypes: () => runtimeReadyCommandTypes(entry.state),
         skillManagementReady: () => Boolean(entry.state && !entry.closed && !entry.state.disposed && entry.state.skillInstallManager.isHealthy()),
         chatReady: () => Boolean(entry.state?.appServerAdapter && !entry.state.appServerAdapter.closed),

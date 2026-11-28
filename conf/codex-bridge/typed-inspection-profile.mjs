@@ -246,6 +246,8 @@ export class TypedInspectionProfileRuntime extends IsolatedEngineProfileRuntime 
     if (previousIdleKey && previousIdleKey !== conversationKey) await this._closeWarmChat(previousIdleKey)
     return true
   }
+  measurementInputs() { return exactSupportedInputs(this.profile.typedInspectionSupportedInputs) }
+  carrierEvidence(options) { return loadTypedInspectionCarrierEvidence(options) }
   async measure() {
     if (this.disposed) fail('TYPED_INSPECTION_PROFILE_DISPOSED')
     if (this.measurement) return this.measurement
@@ -284,7 +286,7 @@ export class TypedInspectionProfileRuntime extends IsolatedEngineProfileRuntime 
           if (!emptyMcpCatalog(executionReadback.tools)) fail('TYPED_INSPECTION_NATIVE_MCP_CATALOG_NOT_EMPTY')
         } finally { await executionAdapter?.shutdown({ timeoutMs: 1000 }).catch(() => {}); await egress.dispose().catch(() => {}); rmSync(executionState.directory, { recursive: true, force: true }) }
       }
-      const supportedInputs = exactSupportedInputs(this.profile.typedInspectionSupportedInputs)
+      const supportedInputs = this.measurementInputs()
       const profileId = String(this.profile.typedInspectionProfileId || `${this.profile.profileId}-typed-inspection-v1`)
       const engineContractId = String(this.profile.typedInspectionEngineContractId || 'codex-app-server-typed-inspection-v1')
       const networkPolicy = this.profile.typedInspectionProviderNetwork === 'restricted-proxy' ? restrictedProviderNetworkPolicy(this.profile.typedInspectionProviderBaseUrl, { connectTimeoutMs: this.profile.typedInspectionNetworkConnectTimeoutMs }) : null
@@ -296,7 +298,7 @@ export class TypedInspectionProfileRuntime extends IsolatedEngineProfileRuntime 
       const nativeAttestation = buildTypedInspectionNativeAttestation({ schemaMeasurement, bwrap: this.bwrap, view, isolatedConfigDigest: isolatedState.configDigest, mcpCatalogCount: isolatedReadback.tools.data.length, executionNetworkAttestation, chatFileTools, toolchainDigest })
       const nativeAttestationDigest = canonicalSha256(nativeAttestation)
       const providerModel = String(this.profile.chatModel || this.profile.codexModel || '')
-      const carrierEvidence = loadTypedInspectionCarrierEvidence({ path: this.profile.typedInspectionCarrierEvidencePath,
+      const carrierEvidence = this.carrierEvidence({ path: this.profile.typedInspectionCarrierEvidencePath,
         expectedDigest: this.profile.typedInspectionCarrierEvidenceDigest, binding, supportedInputs, nativeProbeDigest: nativeAttestationDigest,
         providerId: this.profile.typedInspectionProviderId, providerModel })
       this.nativeReadback = executionReadback
@@ -399,4 +401,24 @@ export class TypedInspectionProfileRuntime extends IsolatedEngineProfileRuntime 
       toolPolicyDigest: this.contractReadback.toolPolicyDigest, inputPolicyDigest: this.contractReadback.inputPolicyDigest,
       toolPolicy: this.contractReadback.toolPolicy, recovery: this.contractReadback.recovery, supportedInputs: this.contractReadback.supportedInputs })
   }
+}
+
+
+// A separate owner and private HOME for text-only task discussion. It shares the
+// measured isolation implementation, not material readiness or material tools.
+// No attachment capability is inferred from a successful text-engine probe.
+export class TextDiscussionProfileRuntime extends TypedInspectionProfileRuntime {
+  constructor(options = {}) {
+    const profile = { ...options.profile, inputCarriers: null, typedInspectionSupportedInputs: [],
+      typedInspectionCarrierEvidencePath: '', typedInspectionCarrierEvidenceDigest: '' }
+    if (profile.typedInspectionProviderNetwork !== 'restricted-proxy'
+        || (profile.typedInspectionProviderWireApi || 'responses') !== 'responses')
+      fail('CHAT_METERED_PROVIDER_CONFIG_REQUIRED')
+    super({ ...options, profile })
+  }
+  measurementInputs() { return Object.freeze([]) }
+  carrierEvidence() { return null }
+  declaration() { return null }
+  async openAdapter() { fail('CHAT_METERED_TEXT_ONLY') }
+  async openWarmChatAdapter() { fail('CHAT_METERED_TEXT_ONLY') }
 }

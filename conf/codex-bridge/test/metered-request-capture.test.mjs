@@ -782,3 +782,55 @@ test('independently measured discussion closes its exact source while missing us
     assert.equal(plan.observation.snapshotSha256,message.contextHash.slice(7))
   }
 })
+
+test('real text-only discussion owner measures without carrier evidence and launches the same captured policy',
+  {skip:process.env.CYF_NATIVE_EXECUTION_ISOLATION_PROBE !== '1', timeout:60000}, async t => {
+  const {TextDiscussionProfileRuntime} = await import('../typed-inspection-profile.mjs')
+  const {PersistentChatInbox,canonicalSha256,validateChatDispatch} = await import('../chat-runtime.mjs')
+  const root = await mkdtemp(join(tmpdir(),'text-owner-')); t.after(()=>rm(root,{recursive:true,force:true}))
+  const home=join(root,'home'); await mkdir(home,{mode:0o700})
+  await writeFile(join(home,'auth.json'),JSON.stringify({auth_mode:'apikey',OPENAI_API_KEY:'text-owner-fixture'}),{mode:0o600})
+  const cert=join(root,'cert'),privateKey=join(root,'key')
+  execFileSync('/usr/bin/openssl',['req','-x509','-newkey','rsa:2048','-nodes','-keyout',privateKey,'-out',cert,'-days','1','-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1'],{stdio:'ignore'})
+  let requests=0
+  const upstream=createHttpsServer({key:await readFile(privateKey),cert:await readFile(cert)},(_req,res)=>{requests++;res.writeHead(500);res.end()})
+  await new Promise(ok=>upstream.listen(0,'127.0.0.1',ok)); t.after(()=>new Promise(ok=>upstream.close(ok)))
+  const wire=JSON.parse(await readFile(new URL('../contracts/api-hosted-wire-v1.json',import.meta.url),'utf8'))
+  const profile={profileId:'text-owner',agentId:wire.targetAgentId,codexHome:home,codexBin:process.env.CYF_CODEX_BIN,
+    chatModel:'gpt-5.4',chatReasoningEffort:'medium',typedInspectionProviderNetwork:'restricted-proxy',
+    typedInspectionProviderId:'fixture',typedInspectionProviderBaseUrl:`https://127.0.0.1:${upstream.address().port}/custom`,
+    typedInspectionNetworkConnectTimeoutMs:2000,typedInspectionCaBundlePath:cert,
+    inputCarriers:{enabled:true},typedInspectionSupportedInputs:[{carrier:'LOCAL_FILE'}],
+    typedInspectionCarrierEvidencePath:'/must-not-read-carrier-evidence',typedInspectionCarrierEvidenceDigest:'sha256:'+'f'.repeat(64)}
+  const runtime=new TextDiscussionProfileRuntime({profile,materializerRoot:join(root,'inputs'),stateRoot:join(root,'state')})
+  try {
+    assert.equal(runtime.discussionCostConfiguration(),null)
+    const measurement=await runtime.measure()
+    assert.deepEqual(measurement.supportedInputs,[]);assert.equal(measurement.carrierEvidence,null)
+    assert.equal(measurement.contractReady,false);assert.equal(runtime.declaration(),null)
+    assert.deepEqual(profile.typedInspectionSupportedInputs,[{carrier:'LOCAL_FILE'}])
+    assert.deepEqual(runtime.profile.typedInspectionSupportedInputs,[])
+    const configuration=runtime.discussionCostConfiguration()
+    assert.equal(configuration.capturePolicyVersion,'TASK_DISCUSSION_TEXT_V1')
+    assert.equal(requests,0)
+    await assert.rejects(runtime.openAdapter(),/CHAT_METERED_TEXT_ONLY/)
+    await assert.rejects(runtime.openWarmChatAdapter(),/CHAT_METERED_TEXT_ONLY/)
+    const message=structuredClone(wire);message.route='CHAT'
+    const facts=message.factsManifest;facts.participantAgentIds=[message.targetAgentId];facts.typedDeliberation={schemaVersion:5}
+    facts.contextDelivery={schemaVersion:1,mode:'BOOTSTRAP',afterMessageId:'0',throughMessageId:'1',baseTurnId:null,engineThreadId:null}
+    facts.taskUsageCapture={protocol:'METERED_CAPTURE_V2',captureId:skillDigest(['CAPTURE_V2',message.turnId,message.dispatchId])}
+    facts.discussionCostConfiguration={...configuration,contextPolicyVersion:'f'.repeat(64)}
+    message.contextSnapshot.facts=facts;message.contextHash=message.contextSnapshot.contextHash=canonicalSha256({sourceVector:message.sourceVector,facts})
+    const inbox=new PersistentChatInbox({rootDir:join(root,'inbox'),profile});inbox.initialize()
+    const {key}=await inbox.accept(validateChatDispatch(message));inbox.claim(key)
+    const lease=await runtime.openDiscussionAdapter(inbox,key)
+    try {
+      assert.equal(lease.adapter.chatFileTools,false)
+      const {parent}=inbox.discussionCaptureSubject(key,false)
+      const plan=JSON.parse(await readFile(join(parent,'usage-capture-'+facts.taskUsageCapture.captureId,'plan.json')))
+      assert.deepEqual(plan.observation.costConfiguration,configuration)
+      assert.equal(requests,0) // initialization does not issue a model request or invent baseline usage
+    } finally { await lease.close() }
+  } finally { await runtime.dispose() }
+  assert.equal(runtime.discussionCostConfiguration(),null)
+})

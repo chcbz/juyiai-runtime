@@ -499,7 +499,7 @@ test('discussion capture route is published only from online actual cost measure
   const adapter = { closed: false, readback: { schema: { ...schema, measured: true, schemaContractId: schema.contractId } } }
   let measured = null
   const runtime = { declaration: () => null, discussionCostConfiguration: () => measured }
-  const publish = online => buildAgentRegistrationPayload(profile,null,online,adapter,runtime).typedDeliberation
+  const publish = online => buildAgentRegistrationPayload(profile,null,online,adapter,null,null,null,null,runtime).typedDeliberation
   assert.equal(publish(true).discussionCaptureRoute,undefined)
   measured = { capturePolicyVersion:'TASK_DISCUSSION_TEXT_V1' }
   assert.equal(publish(true).discussionCaptureRoute,'SINGLE_BOUNTY_CHAT_TEXT_BOOTSTRAP_V1')
@@ -510,7 +510,7 @@ test('discussion capture route is published only from online actual cost measure
 
 test('measured text discussion refreshes registration without declaring material readiness', () => {
   let refreshed = 0, statuses = 0
-  const state = { disposed: false, typedInspectionProfileRuntime: {
+  const state = { disposed: false, textDiscussionProfileRuntime: {
     declaration: () => null,
     discussionCostConfiguration: () => ({ capturePolicyVersion: 'TASK_DISCUSSION_TEXT_V1' })
   }, runtimeTransport: { refreshCapabilities: () => { refreshed++; return true } } }
@@ -525,7 +525,7 @@ test('measured text discussion refreshes registration without declaring material
   assert.equal(publishTypedInspectionReadiness(p, state, hooks), false)
   assert.equal(refreshed, 1)
   state.profileClosing = false
-  state.typedInspectionProfileRuntime.discussionCostConfiguration = () => null
+  state.textDiscussionProfileRuntime.discussionCostConfiguration = () => null
   assert.equal(publishTypedInspectionReadiness(p, state, hooks), false)
   assert.equal(refreshed, 1); assert.equal(statuses, 1)
 })

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
-import { createNativeExecutionRuntime, ensureNativeExecutionProfile, normalizeProfile, publishMeasuredRuntimeCapabilities } from '../agent-client.mjs'
+import { createNativeExecutionRuntime, ensureNativeExecutionProfile, createTextDiscussionRuntime, ensureTextDiscussionProfile, normalizeProfile, publishMeasuredRuntimeCapabilities } from '../agent-client.mjs'
 import { NativeExecutionProfileRuntime, nativeExecutionProfile } from '../native-execution-runtime.mjs'
 import { TypedInspectionProfileRuntime } from '../typed-inspection-profile.mjs'
 import { IsolatedEngineProfileRuntime } from '../isolated-engine-profile.mjs'
@@ -125,4 +125,49 @@ test('retired modern CHAT switches are absent from normalized profiles and canno
     assert.equal(buildAgentRegistrationPayload(normalized).typedDeliberation.state, 'UNAVAILABLE')
     assert.equal(normalized.workspaceFileRootDir, '/private/new/state/workspace-files')
   }
+})
+
+
+test('text discussion owner is independent of material tools and native HOME, using the original subject provider', () => {
+  class Capture { constructor(options) { Object.assign(this, options) } }
+  const p = { ...profile, chatEngine: 'app-server', typedInspectionSupportedInputs: [{ carrier: 'LOCAL_FILE' }],
+    inputCarriers: { enabled: true }, typedInspectionRootDir: '/private/materials', typedInspectionStateRoot: '/private/material-state' }
+  const text = createTextDiscussionRuntime(p, { scopeDirectory: 'a', Runtime: Capture })
+  const native = createNativeExecutionRuntime(p, { scopeDirectory: 'a', Runtime: Capture })
+  assert.equal(text.stateRoot, '/private/subject-a/files/.discussion-runtime/a/state')
+  assert.notEqual(text.stateRoot, native.stateRoot)
+  assert.equal(text.profile.typedInspectionProviderId, p.typedInspectionProviderId)
+  assert.deepEqual(text.profile.typedInspectionSupportedInputs, [])
+  assert.deepEqual(p.typedInspectionSupportedInputs, [{ carrier: 'LOCAL_FILE' }])
+  assert.ok(createTextDiscussionRuntime({ ...p, inputCarriers: null }, { scopeDirectory: 'b', Runtime: Capture }))
+  assert.equal(createTextDiscussionRuntime({ ...p, nativeExecutionProviderId: 'partial' }, { scopeDirectory: 'b', Runtime: Capture }), null)
+  assert.equal(createTextDiscussionRuntime({ ...p, chatEngine: 'legacy-codex' }, { scopeDirectory: 'a', Runtime: Capture }), null)
+})
+
+test('independent text measurement single-flights and publishes the original owner despite failed materials', async () => {
+  const wait = gate(); let measured = 0, published = 0
+  const configuration = { capturePolicyVersion: 'TASK_DISCUSSION_TEXT_V1' }
+  const runtime = { async measure() { measured++; await wait.promise }, discussionCostConfiguration: () => configuration }
+  const state = { profile, typedInspectionProfileFailure: new Error('materials unavailable'), textDiscussionProfileRuntime: runtime }
+  const hooks = { publish: (_, value) => { assert.equal(value.textDiscussionProfileRuntime, runtime); published++ } }
+  const first = ensureTextDiscussionProfile(state, hooks)
+  assert.equal(ensureTextDiscussionProfile(state, hooks), first)
+  wait.resolve(); assert.equal(await first, configuration)
+  assert.equal(measured, 1); assert.equal(published, 1)
+})
+
+test('text measurement failure and shutdown do not advertise readiness or disable materials', async () => {
+  const materials = { declaration: () => ({ supportedInputs: ['file'] }) }
+  const state = { profile, typedInspectionProfileRuntime: materials, textDiscussionProfileRuntime: {
+    async measure() { throw Object.assign(new Error('probe failed'), { code: 'TEXT_PROBE_FAILED' }) }
+  } }
+  assert.equal(await ensureTextDiscussionProfile(state, { publish() {} }), null)
+  assert.equal(state.textDiscussionProfileFailure.code, 'TEXT_PROBE_FAILED')
+  assert.deepEqual(materials.declaration(), { supportedInputs: ['file'] })
+  const wait = gate(); let published = 0
+  const closing = { profile, textDiscussionProfileRuntime: { measure: () => wait.promise, discussionCostConfiguration() { assert.fail('closed owner') } } }
+  const pending = ensureTextDiscussionProfile(closing, { publish() { published++ } })
+  await Promise.resolve(); closing.profileClosing = true; wait.resolve()
+  assert.equal(await pending, null); assert.equal(published, 0)
+  assert.equal(await ensureTextDiscussionProfile(closing), null)
 })
