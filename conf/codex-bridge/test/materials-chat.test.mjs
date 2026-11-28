@@ -506,3 +506,26 @@ test('discussion capture route is published only from online actual cost measure
   assert.equal(publish(false).discussionCaptureRoute,undefined)
   measured = null;assert.equal(publish(true).discussionCaptureRoute,undefined)
 })
+
+
+test('measured text discussion refreshes registration without declaring material readiness', () => {
+  let refreshed = 0, statuses = 0
+  const state = { disposed: false, typedInspectionProfileRuntime: {
+    declaration: () => null,
+    discussionCostConfiguration: () => ({ capturePolicyVersion: 'TASK_DISCUSSION_TEXT_V1' })
+  }, runtimeTransport: { refreshCapabilities: () => { refreshed++; return true } } }
+  const p = { ...profile, runtimeIdentity: {} }
+  const hooks = { sendStatusFn: () => { statuses++; return true }, busyFn: () => false }
+  assert.equal(publishTypedInspectionReadiness(p, state, hooks), true)
+  assert.equal(refreshed, 1); assert.equal(statuses, 1)
+  state.disposed = true
+  assert.equal(publishTypedInspectionReadiness(p, state, hooks), false)
+  assert.equal(refreshed, 1); assert.equal(statuses, 1)
+  state.disposed = false; state.profileClosing = true
+  assert.equal(publishTypedInspectionReadiness(p, state, hooks), false)
+  assert.equal(refreshed, 1)
+  state.profileClosing = false
+  state.typedInspectionProfileRuntime.discussionCostConfiguration = () => null
+  assert.equal(publishTypedInspectionReadiness(p, state, hooks), false)
+  assert.equal(refreshed, 1); assert.equal(statuses, 1)
+})

@@ -4194,7 +4194,11 @@ export const publishMeasuredRuntimeCapabilities = (profile, state, { registerFn 
 }
 
 export const publishTypedInspectionReadiness = (profile, state, { registerFn = registerAgent, sendStatusFn = sendStatus, busyFn = isProfileBusy } = {}) => {
-  if (!state?.typedInspectionProfileRuntime?.declaration?.() && !state?.nativeExecutionProfileRuntime?.nativeExecutionDeclaration?.()) return false
+  // Text-discussion measurement is independent of material carrier readiness.
+  // Publish it through the same acknowledged registration, never through presence alone.
+  if (!state?.typedInspectionProfileRuntime?.declaration?.()
+      && !state?.typedInspectionProfileRuntime?.discussionCostConfiguration?.()
+      && !state?.nativeExecutionProfileRuntime?.nativeExecutionDeclaration?.()) return false
   if (!publishMeasuredRuntimeCapabilities(profile, state, { registerFn })) return false
   return sendStatusFn(profile, busyFn(profile) ? 'busy' : 'online') === true
 }
