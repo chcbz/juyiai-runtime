@@ -46,10 +46,10 @@ import { isManagementMessage } from './skill-management-wire.mjs'
 import { SkillInstallManager, WORK_RESULT_RECEIPT_TYPE, defaultSkillInstallStateRoot } from './skill-install-manager.mjs'
 import { materialProfileFromInputCarriers } from './skill-config-candidate.mjs'
 import { SkillConversationLane } from './skill-conversation.mjs'
-import { comparePreparedInstructionConfiguration, measureInstalledInstructionConfiguration, compareProspectiveTaskConfiguration, nativeExecutionRequestBinding, runNativeExecution } from './native-execution.mjs'
+import { comparePreparedInstructionConfiguration, measureInstalledInstructionConfiguration, measureInstalledScopeConfiguration, compareProspectiveTaskConfiguration, nativeExecutionRequestBinding, runNativeExecution } from './native-execution.mjs'
 import { installedCostProfiles } from './cost-profile-report.mjs'
 import { initializeNativeToolchain } from './native-document-toolchain.mjs'
-import { NATIVE_SKILL_SCRIPT_POLICY, readNativeSkillSubjectConfig, resolveNativeSkillConfiguration, resolvePreparedNativeSkillConfiguration } from './native-skill-config.mjs'
+import { NATIVE_SKILL_SCRIPT_POLICY, readNativeSkillSubjectConfig, resolveNativeSkillConfiguration, resolvePreparedNativeSkillConfiguration, resolvePreparedPricingScopes } from './native-skill-config.mjs'
 import { createLocalScriptRunner } from './skill-runners/local-script.mjs'
 import { buildActionChatFinal, publishActionChatFinal } from './action-chat-final.mjs'
 import { resolveChatMaterials, prepareChatMaterials, chatConversationKey, materialsEngineBinding, buildMaterialsChatFinal, publishMaterialsChatFinal } from './materials-chat.mjs'
@@ -6371,17 +6371,24 @@ export const createRuntimeExecutionHost = ({ agents, runtimeInstanceId, apiOrigi
           const subjectConfig=readNativeSkillSubjectConfig({file:state.profile.skillExecutionConfigFile,scope:registry.scope})
           const settings=state.profile.nativeImage ?? validateNativeImageSettings(subjectConfig?.nativeImage)
           const discussion=state.typedInspectionProfileRuntime?.discussionCostConfiguration?.()
-          const measurements=[]
+          const measurements=[], prepared=[]
           for (const item of catalog.skills) {
             if (!item.enabled) continue
             const selected=registry.preparedInstruction({key:item.skillKey,version:item.skillVersion,installationId:item.skillInstallationId,packageSha256:item.packageSha256,policy:'NATIVE_SKILL_SCRIPT_V1'},fence)
             if (!selected?.descriptor.quoteSpecBindings?.length) continue
+            prepared.push(selected)
             // Use the same resource adapter as execution. Unsupported adapters return no complete
             // measurement; a catalogue entry alone never declares resource coverage or composition.
             const configuration=measureInstalledInstructionConfiguration(state.nativeExecutionProfileRuntime,
               selected,resolvePreparedNativeSkillConfiguration([selected],subjectConfig),
               settings,runtimeFileAuthProvider(state.profile),state.appServerAdapter?.readback?.config)
             if(configuration)measurements.push({descriptor:selected.descriptor,configuration,...(discussion?{discussion}:{})})
+          }
+          for (const scope of resolvePreparedPricingScopes(subjectConfig,prepared)) {
+            const configuration=measureInstalledScopeConfiguration(state.nativeExecutionProfileRuntime,scope.entries,
+              resolvePreparedNativeSkillConfiguration(scope.entries,subjectConfig),settings,
+              runtimeFileAuthProvider(state.profile),state.appServerAdapter?.readback?.config)
+            if(configuration)measurements.push({slots:scope.slots,configuration,...(discussion?{discussion}:{})})
           }
           return measuredCostProfiles(measurements)
         },

@@ -85,6 +85,15 @@ export function measureInstalledInstructionConfiguration(profileRuntime, entry, 
   return compareProspectiveTaskConfiguration(profileRuntime, { scopeKind: 'TASK', outputs: neutralOutputs,
     entries: [entry], skillConfiguration, toolPolicyRef: NATIVE_SKILL_SCRIPT_POLICY, privateTools: null }, true, true)
 }
+// One prospective execution observes the complete explicitly selected scope. Paid
+// single-package adapters do not imply a composite adapter: reject those unions.
+export function measureInstalledScopeConfiguration(profileRuntime, entries, skillConfiguration,
+    settings, provider, config) {
+  if (!Array.isArray(entries) || entries.length < 2 || !profileRuntime || !Array.isArray(skillConfiguration)) return null
+  if (entries.some(entry => pinnedImageOperation(entry.descriptor, settings))) return null
+  return compareProspectiveTaskConfiguration(profileRuntime, { scopeKind: 'TASK', outputs: { dataSchema: null },
+    entries, skillConfiguration, toolPolicyRef: NATIVE_SKILL_SCRIPT_POLICY, privateTools: null }, true, true)
+}
 export async function runNativeExecution({ command, inputs, entries, store, checkActive, signal, profileRuntime, model, effort, mayStartTurn = true, skillConfiguration = [], exchangeBusiness, bindInstallation, nativeImage = null }) {
   if (!profileRuntime?.openNativeExecutionAdapter) fail('NATIVE_EXECUTION_PROFILE_UNAVAILABLE')
   if (skillConfiguration.length && command.toolPolicyRef !== NATIVE_SKILL_SCRIPT_POLICY) fail('NATIVE_SKILL_CONFIG_POLICY_MISMATCH')

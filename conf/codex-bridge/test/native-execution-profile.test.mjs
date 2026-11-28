@@ -1037,3 +1037,19 @@ test('installed paid adapter publication shares actual configuration without ass
     }
   } finally {f.cleanup()}
 })
+
+
+test('complete explicit scope measures one joint local execution, not a union of singleton measurements', async()=>{
+  const {measureInstalledScopeConfiguration,compareProspectiveTaskConfiguration}=await import('../native-execution.mjs')
+  const entries=['summary','report'].map((skillKey,i)=>({descriptor:{skillKey,packageRoot:`/installed/${skillKey}`,
+    packageTreeDigest:String(i+1).repeat(64),packageSha256:String(i+3).repeat(64)}}))
+  let calls=0;const runtime={prospectiveNativeGroup:options=>{calls++;return options}}
+  const actual=measureInstalledScopeConfiguration(runtime,entries,[],null,null,null)
+  assert.equal(calls,1);assert.equal(actual.skills.length,2);assert.equal(actual.localArtifactOnly,true)
+  assert.deepEqual(actual,compareProspectiveTaskConfiguration(runtime,{scopeKind:'TASK',outputs:{dataSchema:null},entries,
+    skillConfiguration:[],toolPolicyRef:'NATIVE_SKILL_SCRIPT_V1',privateTools:null},true,true))
+  const settings={generatePackageSha256:entries[0].descriptor.packageSha256,model:'image',mountPinnedSkill:true}
+  const paid=[{descriptor:{...entries[0].descriptor,skillKey:'image-generate'}},entries[1]]
+  const before=calls;assert.equal(measureInstalledScopeConfiguration(runtime,paid,[],settings,null,null),null);assert.equal(calls,before)
+  assert.equal(measureInstalledScopeConfiguration(runtime,[entries[0]],[],null,null,null),null)
+})

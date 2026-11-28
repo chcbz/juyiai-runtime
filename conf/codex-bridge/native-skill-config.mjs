@@ -94,3 +94,33 @@ export function resolveNativeSkillConfiguration(command, entries, config) {
   }
   return resolvePreparedNativeSkillConfiguration(entries, config)
 }
+
+// Explicit, customer-owned complete scopes. An installation catalogue is NOT a
+// composition plan: never enumerate subsets or union independently measured costs.
+// Missing/withdrawn installed bindings remove the entire affected scope.
+export function resolvePreparedPricingScopes(config, preparedEntries) {
+  if (!config || !Object.hasOwn(config, 'pricingScopes')) return []
+  if (!Array.isArray(config.pricingScopes) || config.pricingScopes.length > 32) fail('NATIVE_PRICING_SCOPE_INVALID')
+  const entries = new Map(preparedEntries.map(entry => [entry.descriptor.skillInstallationId, entry]))
+  return config.pricingScopes.flatMap(scope => {
+    if (!object(scope) || Object.keys(scope).length !== 1 || !Array.isArray(scope.slots)
+        || scope.slots.length < 2 || scope.slots.length > 128) fail('NATIVE_PRICING_SCOPE_INVALID')
+    const seen = new Set(); let available = true
+    const slots = scope.slots.map((slot, index) => {
+      const keys = ['skillInstallationId', 'capabilityId', 'capabilityVersion', 'specSha', 'dependsOn']
+      if (!object(slot) || Object.keys(slot).length !== keys.length || keys.some(key => !Object.hasOwn(slot,key))
+          || ['skillInstallationId','capabilityId','capabilityVersion'].some(key => typeof slot[key] !== 'string' || !slot[key] || slot[key].trim() !== slot[key])
+          || !/^[a-f0-9]{64}$/.test(slot.specSha || '') || seen.has(slot.skillInstallationId)
+          || !Array.isArray(slot.dependsOn) || slot.dependsOn.length > index
+          || slot.dependsOn.some(value => typeof value !== 'string' || !/^(0|[1-9][0-9]*)$/.test(value) || Number(value) >= index)
+          || new Set(slot.dependsOn).size !== slot.dependsOn.length) fail('NATIVE_PRICING_SCOPE_INVALID')
+      seen.add(slot.skillInstallationId)
+      const entry = entries.get(slot.skillInstallationId)
+      const binding = entry?.descriptor.quoteSpecBindings?.find(b => b.capabilityId === slot.capabilityId
+        && b.capabilityVersion === slot.capabilityVersion && b.specSha === slot.specSha)
+      if (!binding) available = false
+      return { descriptor: entry?.descriptor, binding, dependsOn: [...slot.dependsOn] }
+    })
+    return available ? [{ slots, entries: scope.slots.map(slot => entries.get(slot.skillInstallationId)) }] : []
+  })
+}

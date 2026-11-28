@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, rmSync, chmodSync, symlinkSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { tmpdir } from 'node:os'
-import { loadNativeSkillConfiguration, resolveNativeSkillConfiguration, resolvePreparedNativeSkillConfiguration, nativeSkillOrigins, nativeSkillConfigurationPath, readNativeSkillSubjectConfig } from '../native-skill-config.mjs'
+import { loadNativeSkillConfiguration, resolveNativeSkillConfiguration, resolvePreparedNativeSkillConfiguration, resolvePreparedPricingScopes, nativeSkillOrigins, nativeSkillConfigurationPath, readNativeSkillSubjectConfig } from '../native-skill-config.mjs'
 function fixture(t) {
   const root = mkdtempSync(resolve(tmpdir(), 'native-config-')); t.after(() => rmSync(root, { recursive: true, force: true }))
   const scope = { tenantId: 'tenant', ownerJiacn: 'owner', clientId: 'client', agentId: 'agent' }
@@ -148,4 +148,40 @@ test('preparation and execution preserve the same origins, hosted-search and mal
     assert.throws(() => resolvePreparedNativeSkillConfiguration(f.entries, config), /NATIVE_SKILL_/)
     assert.throws(() => resolveNativeSkillConfiguration(f.command, f.entries, config), /NATIVE_SKILL_/)
   }
+})
+
+function pricedEntries() {
+  return ['summary','report'].map((key,i)=>({descriptor:{skillKey:key,skillVersion:'1',skillInstallationId:`install-${i}`,
+    packageSha256:String(i+1).repeat(64),quoteSpecBindings:[{capabilityId:`text.${key}`,capabilityVersion:'1',specSha:'a'.repeat(64)}]}}))
+}
+const pricingConfig = entries => ({pricingScopes:[{slots:entries.map((e,i)=>({skillInstallationId:e.descriptor.skillInstallationId,
+  ...e.descriptor.quoteSpecBindings[0],dependsOn:i?['0']:[]}))}]})
+test('explicit complete scope resolves only current installed bindings, never catalogue combinations',()=>{
+  const entries=pricedEntries(), config=pricingConfig(entries)
+  assert.deepEqual(resolvePreparedPricingScopes(null,entries),[])
+  assert.deepEqual(resolvePreparedPricingScopes({installations:{}},entries),[])
+  const [actual]=resolvePreparedPricingScopes(config,entries)
+  assert.deepEqual(actual.entries,entries);assert.equal(actual.slots[0].descriptor,entries[0].descriptor)
+  assert.deepEqual(actual.slots[1].dependsOn,['0'])
+  actual.slots[1].dependsOn.push('1');assert.deepEqual(config.pricingScopes[0].slots[1].dependsOn,['0'])
+  assert.deepEqual(resolvePreparedPricingScopes(config,entries.slice(0,1)),[])
+  for(const key of ['capabilityId','capabilityVersion','specSha']) {
+    const changed=structuredClone(config);changed.pricingScopes[0].slots[1][key]=key==='specSha'?'b'.repeat(64):'other'
+    assert.deepEqual(resolvePreparedPricingScopes(changed,entries),[],key)
+  }
+})
+test('explicit scopes reject ambiguous installations, cycles and malformed metadata, rather than publishing a subset',()=>{
+  const entries=pricedEntries()
+  for(const mutate of [
+    c=>c.pricingScopes[0].slots[1].dependsOn.push('0'),
+    c=>c.pricingScopes[0].slots[1].dependsOn=['1'],
+    c=>c.pricingScopes[0].slots[0].dependsOn=['1'],
+    c=>c.pricingScopes[0].slots[1].dependsOn=[0],
+    c=>c.pricingScopes[0].slots[1].dependsOn=['00'],
+    c=>c.pricingScopes[0].slots[1].skillInstallationId='install-0',
+    c=>c.pricingScopes[0].slots.pop(),
+    c=>c.pricingScopes[0].slots[0].specSha='invalid',
+    c=>c.pricingScopes[0].model='not-an-authority',
+    c=>c.pricingScopes=null
+  ]) { const c=pricingConfig(entries);mutate(c);assert.throws(()=>resolvePreparedPricingScopes(c,entries),/NATIVE_PRICING_SCOPE_INVALID/) }
 })
