@@ -1000,3 +1000,40 @@ test('installed instruction adapter measures local selection and never downgrade
     'private mounted configuration cannot disappear from the provider measurement')
   assert.equal(comparePreparedInstructionConfiguration(runtime,outputs,null,[],null,null,null),null)
 })
+
+
+test('installed cost publication has no fabricated output contract and matches actual local preparation', async () => {
+  const {measureInstalledInstructionConfiguration, comparePreparedInstructionConfiguration}=await import('../native-execution.mjs')
+  const {nativeArtifactOutputTools}=await import('../native-artifact-session.mjs')
+  const entry={descriptor:{skillKey:'summary-report',packageRoot:'/installed/report',packageTreeDigest:'a'.repeat(64),packageSha256:'b'.repeat(64)}}
+  const runtime={prospectiveNativeGroup:options=>options}
+  const registered=measureInstalledInstructionConfiguration(runtime,entry,[],null,null,null)
+  assert.equal(registered.localArtifactOnly,true)
+  assert.deepEqual(registered.tools,nativeArtifactOutputTools({dataSchema:null}))
+  assert.deepEqual(registered.costResources,[])
+  for (const mimeTypes of [[],['text/plain'],['application/pdf'],['audio/wav']]) {
+    const prepared=comparePreparedInstructionConfiguration(runtime,{mimeTypes,dataSchema:null},entry,[],null,null,null,true)
+    assert.deepEqual(registered,prepared)
+  }
+  assert.equal(measureInstalledInstructionConfiguration(runtime,entry,null,null,null,null),null)
+  assert.equal(measureInstalledInstructionConfiguration(runtime,null,[],null,null,null),null)
+})
+
+test('installed paid adapter publication shares actual configuration without asserting a user output', async () => {
+  const {measureInstalledInstructionConfiguration,comparePreparedInstructionConfiguration}=await import('../native-execution.mjs')
+  const f=fixture();try {
+    const provider={id:'gateway',wireApi:'responses',baseUrl:'https://example.invalid/v1'}
+    const config={config:{cli_auth_credentials_store:'file',model_provider:'gateway',model_providers:{gateway:{base_url:provider.baseUrl,wire_api:'responses',requires_openai_auth:true}}}}
+    for (const mountPinnedSkill of [true,false]) for (const operation of ['generate','edit']) {
+      const descriptor={...f.options.skills[0],skillKey:`image-${operation}`,skillInstallationId:'installed',packageSha256:'a'.repeat(64)}
+      const settings={[`${operation}PackageSha256`]:descriptor.packageSha256,model:'image',channel:'standard',tier:'base',priceVersion:'v1',mountPinnedSkill}
+      const runtime={prospectiveNativeGroup:options=>options}
+      const published=measureInstalledInstructionConfiguration(runtime,{descriptor},[],settings,provider,config)
+      assert.equal(published.costResources[0].component,operation)
+      const prepared=comparePreparedInstructionConfiguration(runtime,{mimeTypes:['image/png'],dataSchema:null},{descriptor},[],settings,provider,config,true)
+      assert.deepEqual(published,prepared)
+      assert.equal(comparePreparedInstructionConfiguration(runtime,{mimeTypes:['text/plain'],dataSchema:null},{descriptor},[],settings,provider,config,true),null)
+      assert.equal(measureInstalledInstructionConfiguration(runtime,{descriptor},[{networkOrigins:[]}],settings,provider,config),null)
+    }
+  } finally {f.cleanup()}
+})

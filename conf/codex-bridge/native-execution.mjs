@@ -42,6 +42,11 @@ const imageCostResources = (operation, settings, provider) => [measuredCostRoute
   modelOrTool:settings.model, normalizationBasis:'openai-images-modalities-v1'})]
 export function comparePreparedImage(profileRuntime, outputs, entry, settings, provider, config, pricingDescriptor = false) {
   if (!entry || !outputs?.mimeTypes?.includes('image/png')) return null
+  return preparedImageConfiguration(profileRuntime, outputs, entry, settings, provider, config, pricingDescriptor)
+}
+// Registration has no user output contract. The adapter measures its actual resources;
+// dispatch separately checks the real output contract in comparePreparedImage above.
+function preparedImageConfiguration(profileRuntime, outputs, entry, settings, provider, config, pricingDescriptor) {
   const operation = pinnedImageOperation(entry.descriptor, settings)
   const childRouteSha256 = nativeImageRouteDigest(operation,settings,provider)
   if (!childRouteSha256) return null
@@ -65,6 +70,20 @@ export function comparePreparedInstructionConfiguration(profileRuntime, outputs,
   }
   return compareProspectiveTaskConfiguration(profileRuntime, {scopeKind:'TASK', outputs, entries:[entry],
     skillConfiguration, toolPolicyRef:NATIVE_SKILL_SCRIPT_POLICY, privateTools:null}, true, pricingDescriptor)
+}
+// Lifecycle-only cost publication. Do not invent a user output type (e.g. image/png)
+// to select a cost adapter. The installed package and its real adapter configuration
+// are the source, shared with preparation; absent coverage remains absent.
+export function measureInstalledInstructionConfiguration(profileRuntime, entry, skillConfiguration,
+    settings, provider, config) {
+  if (!entry || !profileRuntime || !Array.isArray(skillConfiguration)) return null
+  const neutralOutputs = { dataSchema: null }
+  if (pinnedImageOperation(entry.descriptor, settings)) {
+    if (skillConfiguration.length) return null
+    return preparedImageConfiguration(profileRuntime, neutralOutputs, entry, settings, provider, config, true)
+  }
+  return compareProspectiveTaskConfiguration(profileRuntime, { scopeKind: 'TASK', outputs: neutralOutputs,
+    entries: [entry], skillConfiguration, toolPolicyRef: NATIVE_SKILL_SCRIPT_POLICY, privateTools: null }, true, true)
 }
 export async function runNativeExecution({ command, inputs, entries, store, checkActive, signal, profileRuntime, model, effort, mayStartTurn = true, skillConfiguration = [], exchangeBusiness, bindInstallation, nativeImage = null }) {
   if (!profileRuntime?.openNativeExecutionAdapter) fail('NATIVE_EXECUTION_PROFILE_UNAVAILABLE')

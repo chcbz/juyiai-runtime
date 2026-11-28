@@ -46,7 +46,7 @@ import { isManagementMessage } from './skill-management-wire.mjs'
 import { SkillInstallManager, WORK_RESULT_RECEIPT_TYPE, defaultSkillInstallStateRoot } from './skill-install-manager.mjs'
 import { materialProfileFromInputCarriers } from './skill-config-candidate.mjs'
 import { SkillConversationLane } from './skill-conversation.mjs'
-import { comparePreparedInstructionConfiguration, compareProspectiveTaskConfiguration, nativeExecutionRequestBinding, runNativeExecution } from './native-execution.mjs'
+import { comparePreparedInstructionConfiguration, measureInstalledInstructionConfiguration, compareProspectiveTaskConfiguration, nativeExecutionRequestBinding, runNativeExecution } from './native-execution.mjs'
 import { installedCostProfiles } from './cost-profile-report.mjs'
 import { initializeNativeToolchain } from './native-document-toolchain.mjs'
 import { NATIVE_SKILL_SCRIPT_POLICY, readNativeSkillSubjectConfig, resolveNativeSkillConfiguration, resolvePreparedNativeSkillConfiguration } from './native-skill-config.mjs'
@@ -6377,9 +6377,9 @@ export const createRuntimeExecutionHost = ({ agents, runtimeInstanceId, apiOrigi
             if (!selected?.descriptor.quoteSpecBindings?.length) continue
             // Use the same resource adapter as execution. Unsupported adapters return no complete
             // measurement; a catalogue entry alone never declares resource coverage or composition.
-            const configuration=comparePreparedInstructionConfiguration(state.nativeExecutionProfileRuntime,
-              {mimeTypes:['image/png'],dataSchema:null},selected,resolvePreparedNativeSkillConfiguration([selected],subjectConfig),
-              settings,runtimeFileAuthProvider(state.profile),state.appServerAdapter?.readback?.config,true)
+            const configuration=measureInstalledInstructionConfiguration(state.nativeExecutionProfileRuntime,
+              selected,resolvePreparedNativeSkillConfiguration([selected],subjectConfig),
+              settings,runtimeFileAuthProvider(state.profile),state.appServerAdapter?.readback?.config)
             if(configuration)measurements.push({descriptor:selected.descriptor,configuration})
           }
           return measuredCostProfiles(measurements)
