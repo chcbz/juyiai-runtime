@@ -549,3 +549,38 @@ remain scoped errors. This provisions managed Agents without editing immutable
 hosting templates or journals. Only selected authorized installations receive
 configuration; it does not grant API authority, install skills or enable origins
 for other Agents. Credentials remain outside source and distributed packages.
+
+
+### Explicit installed pricing scopes (candidate implementation)
+
+The existing subject-owned native skill configuration may include `pricingScopes`.
+It names complete combinations to **measure**, not prices, samples, scores, a model
+prompt or execution permission. A catalogue of installed skills alone never implies
+that every combination is supported. Existing configuration ownership/mode and
+subject checks apply; no new file or online quoting RPC is introduced.
+
+```json
+{
+  "pricingScopes": [{
+    "slots": [
+      {"skillInstallationId": "summary-install", "capabilityId": "text.summary", "capabilityVersion": "1", "specSha": "<exact installed binding SHA-256>", "dependsOn": []},
+      {"skillInstallationId": "report-install", "capabilityId": "document.report", "capabilityVersion": "1", "specSha": "<exact installed binding SHA-256>", "dependsOn": ["0"]}
+    ]
+  }]
+}
+```
+
+This is a fragment to merge into the existing `schemaVersion`/`scope`/`installations`
+configuration; placeholders are not valid deployment values. Up to 32 scopes, each
+2–128 unique installations, are supported. Dependencies are earlier slot indices
+encoded as decimal strings. Every binding must match its currently enabled installed
+package; unavailable/changed bindings withdraw that entire scope. Invalid metadata
+is rejected, not truncated or converted to a partial scope.
+
+The native execution adapter measures all packages and actual configuration together.
+Only adapters proving complete resource coverage publish a profile. In particular,
+independent paid single-skill adapters cannot be combined merely by adding their routes
+or costs. Registration and dispatch retain separate authority; configuring a pricing
+scope does not authorize a task. Production pricing still needs API capability specs,
+route bindings, genuine reviewed whole-task observations and the approved shared-group
+policy. This configuration is not a substitute for those inputs or a release receipt.
