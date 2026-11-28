@@ -48,7 +48,7 @@ async function auditSubject(parent,{executionId,runId,snapshotDigest},assertStop
     yes(skillId(sourceId)&&so.sourceId===sourceId&&so.epoch===epoch&&so.parentSourceRecordId===null&&so.previousEpochSourceRecordId===previous)
     previous=source.recordId
     const imageSource=image && skillId(image.model) && skillSha(image.childRouteSha256) && plan.observation.dispatchGroup?.routeSha256===skillDigest(['NATIVE_COMPOSITE_ROUTE_V1',so.channelNamespace,image.model,image.childRouteSha256])
-    if((!imageSource&&!['TEXT_MODEL_ONLY_V1','NATIVE_LOCAL_ARTIFACT_TEXT_V1'].includes(plan.observation.coveragePolicyVersion))||plan.observation.engineVersion!=='codex-cli-0.167.0'||so.adapterVersion!=='RESPONSES_TEXT_TOKENS_V1'||so.sourceKind!=='METERED_HTTP_RESPONSES_V1')reasons.add('UNSUPPORTED_COST_SOURCE')
+    if((!imageSource&&!['TEXT_MODEL_ONLY_V1','NATIVE_LOCAL_ARTIFACT_TEXT_V1','TASK_DISCUSSION_TEXT_V1'].includes(plan.observation.coveragePolicyVersion))||plan.observation.engineVersion!=='codex-cli-0.167.0'||so.adapterVersion!=='RESPONSES_TEXT_TOKENS_V1'||so.sourceKind!=='METERED_HTTP_RESPONSES_V1')reasons.add('UNSUPPORTED_COST_SOURCE')
     latest.set(source.recordId,tuple(source))
     let high=0n
     for(const name of names){let m
@@ -63,7 +63,7 @@ async function auditSubject(parent,{executionId,runId,snapshotDigest},assertStop
     }
     if(names.has('producer-stopped.json')){const stop=await read('producer-stopped');yes(Object.entries(binding).every(([k,v])=>stop[k]===v)&&(epoch==='0'||stop.epoch===epoch)&&dec(stop.reservedHigh)&&BigInt(stop.reservedHigh)>=high&&typeof stop.writeFailed==='boolean');high=BigInt(stop.reservedHigh);if(stop.writeFailed)reasons.add('SOURCE_WRITE_INCOMPLETE')}
     else reasons.add('PRODUCER_WATERMARK_UNCONFIRMED')
-    if(high===0n && (image||plan.observation.coveragePolicyVersion==='NATIVE_LOCAL_ARTIFACT_TEXT_V1'))reasons.add('USAGE_INCOMPLETE')
+    if(high===0n && (image||['NATIVE_LOCAL_ARTIFACT_TEXT_V1','TASK_DISCUSSION_TEXT_V1'].includes(plan.observation.coveragePolicyVersion)))reasons.add('USAGE_INCOMPLETE')
     if(high!==BigInt(reservations.size)||high!==BigInt(requests.size))reasons.add('SEQUENCE_GAP')
     for(const [seq,rev] of requests){yes(reservations.has(seq));const identity=[sourceId,epoch,seq],base=check(await read(`request-${seq}-1`),'REQUEST',identity,1),b=base.observation
       yes(b.sourceId===sourceId&&b.epoch===epoch&&b.sequence===seq&&skillId(b.attemptId)&&b.resolution==='PENDING'&&b.sourceAttemptId===null)
@@ -83,7 +83,7 @@ async function auditSubject(parent,{executionId,runId,snapshotDigest},assertStop
     finals.push(tuple(sourceFinal));for(const reason of reasonCodes)allReasons.add(reason)
   }
   // Current local-artifact admission proves only epoch zero (design §4.2.3).
-  if(epochs.length>1 && (image||plan.observation.coveragePolicyVersion==='NATIVE_LOCAL_ARTIFACT_TEXT_V1'))allReasons.add('UNSUPPORTED_COST_SOURCE')
+  if(epochs.length>1 && (image||['NATIVE_LOCAL_ARTIFACT_TEXT_V1','TASK_DISCUSSION_TEXT_V1'].includes(plan.observation.coveragePolicyVersion)))allReasons.add('UNSUPPORTED_COST_SOURCE')
   // Re-verify references on replay, but never reinterpret an older or incomplete final as a newer one.
   const sealed=names.has('capture-final-1.json') ? await readPrivate(dir,'capture-final-1') : null
   const child=plan.observation.coveragePolicyVersion==='NATIVE_PINNED_IMAGE_V1' && (!sealed || sealed.observation.imageInvocation)

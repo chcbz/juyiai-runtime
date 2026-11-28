@@ -89,8 +89,8 @@ async function openSubject(parent, subject, { executionId, runId, executionConfi
     })().catch(error=>{watermark=null;throw error})
   }
   // Per-response text normalization is not proof of whole-capture cost coverage.
-  // Discussion still seals UNSUPPORTED_COST_SOURCE until its independent policy is proved.
-  return Object.freeze({ ...binding, ...(deferred?{async enableAfterThreadResume(){if(stopped)bad('METERED_CAPTURE_ADMISSION_CLOSED');await register()}}:{}), textTokenProtocol:engineVersion==='codex-cli-0.167.0' && adapterVersion==='RESPONSES_TEXT_TOKENS_V1' && ['TEXT_MODEL_ONLY_V1','NATIVE_LOCAL_ARTIFACT_TEXT_V1','NATIVE_PINNED_IMAGE_V1','CHAT_SOURCE_UNVERIFIED_V1'].includes(coveragePolicyVersion), stopAdmission() { stopped = true },
+  // Discussion requires its independent measured policy; unknown/shared adapters stay unsupported.
+  return Object.freeze({ ...binding, ...(deferred?{async enableAfterThreadResume(){if(stopped)bad('METERED_CAPTURE_ADMISSION_CLOSED');await register()}}:{}), textTokenProtocol:engineVersion==='codex-cli-0.167.0' && adapterVersion==='RESPONSES_TEXT_TOKENS_V1' && ['TEXT_MODEL_ONLY_V1','NATIVE_LOCAL_ARTIFACT_TEXT_V1','NATIVE_PINNED_IMAGE_V1','CHAT_SOURCE_UNVERIFIED_V1','TASK_DISCUSSION_TEXT_V1'].includes(coveragePolicyVersion), stopAdmission() { stopped = true },
     async stopAndDrain(){stopped=true;if(inflight)await (drained??=new Promise(resolve=>{wake=resolve}));if(writeFailed)bad('METERED_CAPTURE_WRITE_INCOMPLETE')},
     // Called only after the owner has joined the engine and closed the egress. No re-opening after this point.
     markStopped,
@@ -141,7 +141,7 @@ async function openSubject(parent, subject, { executionId, runId, executionConfi
 }
 
 // Internal source owner only. Never infer capture enrollment from a thread event or a deterministic ID alone.
-// This lane records observations, not COMPLETE: shared adapters and material egress are not yet attested.
+// Only the independently measured isolated text policy can close COMPLETE; shared/material adapters remain unsupported.
 export async function startDiscussionCapture(inbox, key, options) {
   const origin = inbox.discussionCaptureSubject(key, false), {parent, subject} = origin
   if(discussionKey(origin.message)!==key)bad('METERED_CAPTURE_SOURCE_CONFLICT')
@@ -155,7 +155,8 @@ export async function startDiscussionCapture(inbox, key, options) {
     inbox.noteDiscussionSource?.(key)
   }
   return openSubject(parent, subject, {...options, executionId:subject.executionId, runId:subject.runId,
-    dispatchGroup:null, coveragePolicyVersion:'CHAT_SOURCE_UNVERIFIED_V1'}, null, bind)
+    dispatchGroup:options.costConfiguration?.capturePolicyVersion==='TASK_DISCUSSION_TEXT_V1'?options.dispatchGroup:null,
+    coveragePolicyVersion:options.costConfiguration?.capturePolicyVersion==='TASK_DISCUSSION_TEXT_V1'?'TASK_DISCUSSION_TEXT_V1':'CHAT_SOURCE_UNVERIFIED_V1'}, null, bind)
 }
 // No prompt, full message, tool data or price. Retain these original identity fields alongside unacknowledged usage.
 const discussionKey = m => durableChatKey({dedupeKey:`${m.tenantId}:${m.ownerJiacn}:${m.clientId}:${m.dispatchId}`})

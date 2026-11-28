@@ -664,3 +664,24 @@ test('discussion adapters never share an engine or cross a pending source waterm
   await assert.rejects(runtime.openWarmChatAdapter(second.conversationKey,'late'),/CONVERSATION_IN_USE/)
   second.adapter.childClosed=true;await runtime.dispose();assert.equal(runtime.conversationOwners.size,0)
 })
+
+
+test('discussion cost configuration is independently measured and shared between lifecycle and launch', () => {
+  const h='a'.repeat(64), schema={measured:true,cliVersion:'0.167.0',binarySha256:h}
+  const runtime=Object.create(TypedInspectionProfileRuntime.prototype)
+  runtime.profile={typedInspectionProviderNetwork:'restricted-proxy',typedInspectionProviderId:'provider',
+    typedInspectionProviderBaseUrl:'https://provider.invalid/v1',chatModel:'model',chatReasoningEffort:'low',typedInspectionSupportedInputs:[]}
+  runtime.nativeReadback={schema,tools:{data:[]}}
+  assert.equal(runtime.discussionCostConfiguration(),null)
+  runtime.measurement={measured:true,providerExecutionNetworkAttestation:{measured:true},providerSystemProxyEnabled:true,
+    binding:{enginePolicyDigest:'sha256:'+h,toolPolicyDigest:'sha256:'+h}}
+  const lifecycle=runtime.discussionCostConfiguration();assert.equal(lifecycle.capturePolicyVersion,'TASK_DISCUSSION_TEXT_V1')
+  assert.deepEqual(runtime.discussionCostConfiguration({...schema}),lifecycle)
+  Object.assign(runtime.profile,{profileId:'other-subject',agentId:'other-agent',stateRoot:'/other/private-state'})
+  assert.deepEqual(runtime.discussionCostConfiguration(),lifecycle)
+  runtime.profile.chatModel='changed';assert.notDeepEqual(runtime.discussionCostConfiguration(),lifecycle)
+  runtime.profile.chatModel='model';runtime.profile.chatReasoningEffort='high';assert.notEqual(runtime.discussionCostConfiguration().contextPolicyVersion,lifecycle.contextPolicyVersion)
+  assert.equal(runtime.discussionCostConfiguration({...schema,binarySha256:'b'.repeat(64)}),null)
+  runtime.profile.typedInspectionSupportedInputs=[{carrier:'LOCAL_FILE'}];assert.equal(runtime.discussionCostConfiguration(),null)
+  runtime.profile.typedInspectionSupportedInputs=[];runtime.measurement.providerSystemProxyEnabled=false;assert.equal(runtime.discussionCostConfiguration(),null)
+})

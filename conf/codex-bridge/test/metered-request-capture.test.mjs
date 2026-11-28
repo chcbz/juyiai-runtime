@@ -742,3 +742,38 @@ test('child reference carries independent reserved route and preserves sealed hi
   old.store.write('native-image-start',fixture.reservation)
   await recoverStoppedMeteredRoot(old.store,()=>{});assert.deepEqual(await old.read('capture-final-1'),sealed)
 })
+
+
+test('independently measured discussion closes its exact source while missing usage stays incomplete', async t => {
+  const {PersistentChatInbox,canonicalSha256,validateChatDispatch,buildContextEnvelope}=await import('../chat-runtime.mjs')
+  const {startDiscussionCapture}=await import('../metered-request-capture.mjs')
+  const wire=JSON.parse(await readFile(new URL('../contracts/api-hosted-wire-v1.json',import.meta.url),'utf8'))
+  const rootDir=await mkdtemp(join(tmpdir(),'discussion-cost-'));t.after(()=>rm(rootDir,{recursive:true,force:true}))
+  const profile={agentId:wire.targetAgentId},inbox=new PersistentChatInbox({rootDir,profile});inbox.initialize()
+  const configuration={executionStrategyVersion:'task-discussion-1',contextPolicyId:'task-discussion-context-1',
+    contextPolicyVersion:'a'.repeat(64),toolPolicyVersion:'b'.repeat(64),capturePolicyVersion:'TASK_DISCUSSION_TEXT_V1',
+    routeRefs:[{kind:'MODEL_RESPONSE',component:'INFERENCE',namespace:'provider',modelOrTool:'actual-model',normalizationBasis:'RESPONSES_TEXT_TOKENS_V1'}]}
+  for(const count of [0,1]) {
+    const message=structuredClone(wire);message.route='CHAT';message.dispatchId+=`-priced-${count}`;message.dedupeKey+=`-priced-${count}`
+    message.factsManifest.participantAgentIds=[message.targetAgentId]
+    message.factsManifest.taskUsageCapture={protocol:'METERED_CAPTURE_V2',captureId:skillDigest(['CAPTURE_V2',message.turnId,message.dispatchId])}
+    // Expected server facts must not be copied into the independently produced actual PLAN or model prompt.
+    message.factsManifest.discussionCostConfiguration={...configuration,contextPolicyVersion:'f'.repeat(64)}
+    message.contextSnapshot.facts=message.factsManifest;message.contextHash=message.contextSnapshot.contextHash=canonicalSha256({sourceVector:message.sourceVector,facts:message.factsManifest})
+    const {key}=await inbox.accept(validateChatDispatch(message));inbox.claim(key)
+    assert.equal(Object.hasOwn(buildContextEnvelope(message).authoritative.facts,'discussionCostConfiguration'),false)
+    const capture=await startDiscussionCapture(inbox,key,{executionConfigSha256:'c'.repeat(64),engineVersion:'codex-cli-0.167.0',
+      rootSourceId:'model',channelNamespace:'provider',adapterVersion:'RESPONSES_TEXT_TOKENS_V1',checkActive(){},costConfiguration:configuration,
+      dispatchGroup:{version:'NATIVE_DISPATCH_GROUP_V1',executionConfigSha256:configuration.contextPolicyVersion,
+        toolConfigSha256:configuration.toolPolicyVersion,routeSha256:skillDigest(configuration.routeRefs)}})
+    assert.equal(capture.textTokenProtocol,true)
+    if(count)await capture.dispatch(async(request,finish)=>finish({providerResponseId:'actual-response',actualBillingIdentity:null,
+      reportedUsage:{input_tokens:3,output_tokens:2,total_tokens:5},
+      measuredQuantities:{normalizationBasis:'RESPONSES_TEXT_TOKENS_V1',tokens:{INPUT:'3',CACHED_INPUT:'0',OUTPUT:'2'},coverage:'COMPLETE'},reasonCodes:['BILLING_IDENTITY_UNKNOWN']}))
+    const closed=await capture.sealStopped(()=>{});assert.equal(closed.closeState,count?'DRAINED':'SEALED_INCOMPLETE')
+    const {parent}=inbox.discussionCaptureSubject(key,false)
+    const plan=JSON.parse(await readFile(join(parent,`usage-capture-${capture.captureId}`,'plan.json'),'utf8'))
+    assert.deepEqual(plan.observation.costConfiguration,configuration)
+    assert.equal(plan.observation.snapshotSha256,message.contextHash.slice(7))
+  }
+})

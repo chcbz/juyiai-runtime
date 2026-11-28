@@ -1,10 +1,12 @@
+import { costConfigurationObservation } from './cost-profile-report.mjs'
+import { skillDigest } from './skill-executor.mjs'
 import { chatConversationKey } from './materials-chat.mjs'
 import { contextDeliveryPlan } from './chat-context-delivery.mjs'
 import { startDiscussionCapture } from './metered-request-capture.mjs'
 import { meteredProviderNamespace } from './metered-cost-route.mjs'
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { randomUUID, createHash } from 'node:crypto'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -16,6 +18,12 @@ import { CHAT_FILE_PERMISSION_PROFILE, validateNativeExecutionToolchain } from '
 
 import { IsolatedEngineProfileRuntime, DIGEST, object, nonblank, fail, sha256, ensurePrivateDirectory, within, SANDBOX_MOUNTS, CHAT_FILE_MOUNTS, bwrapPolicy, exactSupportedInputs, usesChatFiles, stageCodexHome, engineStateBinding, stateMarker, sealCredential, emptyMcpCatalog, verifyProcessView, measureChatFileTools, buildTypedInspectionCodexConfig, buildTypedInspectionNativeAttestation, loadTypedInspectionCarrierEvidence } from './isolated-engine-profile.mjs'
 export { measureChatFileTools, buildTypedInspectionCodexConfig, buildTypedInspectionNativeAttestation, loadTypedInspectionCarrierEvidence } from './isolated-engine-profile.mjs'
+
+// Actual loaded policy bundle, measured once per process. No business text, owner, task or price.
+// Include the context/action helpers rather than treating a hand-written version label as measured code.
+const discussionPolicyBytes = skillDigest(['agent-client.mjs','chat-runtime.mjs','chat-context-delivery.mjs',
+  'juyiting-action-outcome.mjs','juyiting-typed-outcome.mjs','juyiting-review-basis.mjs','skill-manifest.mjs']
+  .map(name=>[name,createHash('sha256').update(readFileSync(new URL(name,import.meta.url))).digest('hex')]))
 
 // Read-only materials and warm discussion sessions only.
 export class TypedInspectionProfileRuntime extends IsolatedEngineProfileRuntime {
@@ -43,6 +51,24 @@ export class TypedInspectionProfileRuntime extends IsolatedEngineProfileRuntime 
     return { directory, conversationDirectory: directory, conversationKey, markerPath,
       sandboxStatePath: directory, chatWorkdir: ensurePrivateDirectory(resolve(directory, 'chat')),
       ...stageCodexHome(this.profile, directory, { meteredDiscussion: Boolean(meteredEgress), meteredEgress }) }
+  }
+  // Lifecycle measurement and actual launch use the same local policy, never server expectations.
+  discussionCostConfiguration(schema = this.nativeReadback?.schema) {
+    const profile=this.profile, measured=this.measurement, original=this.nativeReadback?.schema
+    if(this.disposed || usesChatFiles(profile) || profile.typedInspectionProviderNetwork!=='restricted-proxy'
+        || measured?.measured!==true || !measured.providerExecutionNetworkAttestation || !measured.providerSystemProxyEnabled
+        || !schema?.measured || schema.cliVersion!=='0.167.0' || !/^[a-f0-9]{64}$/.test(schema.binarySha256||'')
+        || schema.binarySha256!==original?.binarySha256 || !emptyMcpCatalog(this.nativeReadback?.tools)
+        || !DIGEST.test(measured.binding?.enginePolicyDigest||'') || !DIGEST.test(measured.binding?.toolPolicyDigest||''))return null
+    const model=profile.chatModel||profile.codexModel
+    if(typeof model!=='string'||!model.trim())return null
+    const namespace=meteredProviderNamespace(profile.typedInspectionProviderId,profile.typedInspectionProviderBaseUrl)
+    return costConfigurationObservation({executionStrategyVersion:'task-discussion-1',contextPolicyId:'task-discussion-context-1',
+      contextPolicyVersion:skillDigest(['task-discussion-context-1',schema.binarySha256,discussionPolicyBytes,
+        measured.binding.enginePolicyDigest,buildTypedInspectionCodexConfig(profile),model,profile.chatReasoningEffort||'']),
+      toolPolicyVersion:skillDigest(['task-discussion-tools-1',measured.binding.toolPolicyDigest,'empty-business-tools','text-only-request-scope']),
+      capturePolicyVersion:'TASK_DISCUSSION_TEXT_V1',routeRefs:[{kind:'MODEL_RESPONSE',component:'INFERENCE',namespace,
+        modelOrTool:model,normalizationBasis:'RESPONSES_TEXT_TOKENS_V1'}]})
   }
   // Only the durable inbox supplies the message. Never publish this adapter to the shared profile.
   async openDiscussionAdapter(inbox, key, current = () => true) {
@@ -72,7 +98,11 @@ export class TypedInspectionProfileRuntime extends IsolatedEngineProfileRuntime 
     slot.start = (async () => {
       const schema = await this.measureBinary(profile); checkActive()
       const channelNamespace = meteredProviderNamespace(profile.typedInspectionProviderId, profile.typedInspectionProviderBaseUrl)
-      slot.capture = await startDiscussionCapture(inbox, key, { executionConfigSha256:canonicalSha256([conversation, schema.binarySha256, channelNamespace]).slice(7),
+      const costConfiguration=this.discussionCostConfiguration(schema)
+      slot.capture = await startDiscussionCapture(inbox, key, { ...(costConfiguration?{costConfiguration,
+        dispatchGroup:{version:'NATIVE_DISPATCH_GROUP_V1',executionConfigSha256:costConfiguration.contextPolicyVersion,
+          routeSha256:skillDigest(costConfiguration.routeRefs),toolConfigSha256:costConfiguration.toolPolicyVersion}}:{}),
+        executionConfigSha256:canonicalSha256([conversation, schema.binarySha256, channelNamespace]).slice(7),
         engineVersion:`codex-cli-${schema.cliVersion}`, rootSourceId:'source_model', channelNamespace, adapterVersion:'RESPONSES_TEXT_TOKENS_V1', checkActive }); checkActive()
       slot.egress = this._meteredEgress({ providerBaseUrl:profile.typedInspectionProviderBaseUrl,
         networkConnectTimeoutMs:profile.typedInspectionNetworkConnectTimeoutMs }, slot.capture)

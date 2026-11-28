@@ -144,7 +144,7 @@ export function buildContextEnvelope(message) {
   const currentUserMessage = { content: message.content }
   for (const key of ['attachments', 'inputRefs', 'files']) if (message[key] !== undefined) currentUserMessage[key] = message[key]
   // Delivery control remains covered by the original snapshot digest, but is not model history.
-  const { contextDelivery, taskUsageCapture, ...modelFacts } = snapshot.facts
+  const { contextDelivery, taskUsageCapture, discussionCostConfiguration, ...modelFacts } = snapshot.facts
   const envelope = {
     schemaVersion: CHAT_CONTEXT_ENVELOPE_VERSION,
     kind: 'juyiting.context-envelope',

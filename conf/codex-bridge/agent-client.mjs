@@ -6370,6 +6370,7 @@ export const createRuntimeExecutionHost = ({ agents, runtimeInstanceId, apiOrigi
           if (!catalog || !state.nativeExecutionProfileRuntime || entry.closed || state.disposed || state.profileClosing) return measuredCostProfiles([])
           const subjectConfig=readNativeSkillSubjectConfig({file:state.profile.skillExecutionConfigFile,scope:registry.scope})
           const settings=state.profile.nativeImage ?? validateNativeImageSettings(subjectConfig?.nativeImage)
+          const discussion=state.typedInspectionProfileRuntime?.discussionCostConfiguration?.()
           const measurements=[]
           for (const item of catalog.skills) {
             if (!item.enabled) continue
@@ -6380,7 +6381,7 @@ export const createRuntimeExecutionHost = ({ agents, runtimeInstanceId, apiOrigi
             const configuration=measureInstalledInstructionConfiguration(state.nativeExecutionProfileRuntime,
               selected,resolvePreparedNativeSkillConfiguration([selected],subjectConfig),
               settings,runtimeFileAuthProvider(state.profile),state.appServerAdapter?.readback?.config)
-            if(configuration)measurements.push({descriptor:selected.descriptor,configuration})
+            if(configuration)measurements.push({descriptor:selected.descriptor,configuration,...(discussion?{discussion}:{})})
           }
           return measuredCostProfiles(measurements)
         },
