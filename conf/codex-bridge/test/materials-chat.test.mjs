@@ -493,3 +493,16 @@ test('invalid business output cannot discard terminal CHAT cost evidence', async
   assert.deepEqual(usage[1].evidence, { status: 'UNVERIFIED' })
   assert.equal(c.frames.length, 0)
 })
+
+
+test('discussion capture route is published only from online actual cost measurement, not a rollout flag', () => {
+  const adapter = { closed: false, readback: { schema: { ...schema, measured: true, schemaContractId: schema.contractId } } }
+  let measured = null
+  const runtime = { declaration: () => null, discussionCostConfiguration: () => measured }
+  const publish = online => buildAgentRegistrationPayload(profile,null,online,adapter,runtime).typedDeliberation
+  assert.equal(publish(true).discussionCaptureRoute,undefined)
+  measured = { capturePolicyVersion:'TASK_DISCUSSION_TEXT_V1' }
+  assert.equal(publish(true).discussionCaptureRoute,'SINGLE_BOUNTY_CHAT_TEXT_BOOTSTRAP_V1')
+  assert.equal(publish(false).discussionCaptureRoute,undefined)
+  measured = null;assert.equal(publish(true).discussionCaptureRoute,undefined)
+})

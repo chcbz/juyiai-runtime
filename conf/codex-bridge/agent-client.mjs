@@ -4161,6 +4161,7 @@ export const buildAgentRegistrationPayload = (profile, nativeRuntime = null, onl
   typedInspectionProfileRuntime = null, controlledImageV3Runtime = null, skillRegistry = null, nativeExecutionProfileRuntime = null) => {
   const typedDeliberation = buildTypedDeliberationDeclaration(profile, appServerAdapter)
   const typedInspection = typedInspectionProfileRuntime?.declaration?.() || null
+  const discussionCost = online ? typedInspectionProfileRuntime?.discussionCostConfiguration?.() : null
   const nativeExecution = online && profile.workspaceFileApiOrigin && profile.workspaceFileRootDir
     ? nativeExecutionProfileRuntime?.nativeExecutionDeclaration?.() : null
   // Reuse the existing measured config readback; no filesystem read or model call on publication.
@@ -4171,6 +4172,7 @@ export const buildAgentRegistrationPayload = (profile, nativeRuntime = null, onl
     executionModel: typeof executionModel === 'string' && executionModel.trim() ? executionModel.trim() : null,
     runtimeCapabilities: buildRuntimeCapabilities(profile),
     ...(typedDeliberation ? { typedDeliberation: { ...typedDeliberation,
+      ...(discussionCost ? { discussionCaptureRoute: 'SINGLE_BOUNTY_CHAT_TEXT_BOOTSTRAP_V1' } : {}),
       ...(online && typedInspection ? { materialsInput: { schemaVersion: 1, supportedInputs: typedInspection.supportedInputs } } : {}),
       ...(nativeExecution ? { nativeExecution } : {}) } } : {}),
     ...(online && skillRegistry?.declaration?.() ? { skillExecution: skillRegistry.declaration() } : {})
