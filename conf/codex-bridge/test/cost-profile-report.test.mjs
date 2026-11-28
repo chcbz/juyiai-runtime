@@ -203,3 +203,44 @@ test('composition dependency order has one identity and does not advance revisio
   assert.deepEqual(first[0].scopePattern[2].dependsOn, ['0', '1'])
   assert.deepEqual(publish([{ slots: [slot, slot, { ...slot, dependsOn: ['0', '1'] }], configuration: a.configuration }]), first)
 })
+
+const discussionFixture = () => ({ executionStrategyVersion:'task-discussion-1',contextPolicyId:'discussion-context-1',
+  contextPolicyVersion:H,toolPolicyVersion:H,capturePolicyVersion:'TASK_DISCUSSION_TEXT_V1',
+  routeRefs:[{kind:'MODEL_RESPONSE',component:'INFERENCE',namespace:'chat-provider',modelOrTool:'chat-model',normalizationBasis:'RESPONSES_TEXT_TOKENS_V1'}] })
+test('whole-task profile binds the independent discussion configuration and matches Java fixture', () => {
+  const p={...fixture(),discussion:discussionFixture()}, report=costProfileReport('1',[p])
+  assert.deepEqual(report,JSON.parse(readFileSync(new URL('./fixtures/cost-profile-discussion-report.json',import.meta.url),'utf8')))
+  assert.notEqual(report.sha256,costProfileReport('1',[fixture()]).sha256)
+  p.discussion.routeRefs[0].modelOrTool='other';assert.notEqual(report.sha256,costProfileReport('1',[p]).sha256)
+  for(const discussion of [null,{}, {...discussionFixture(),capturePolicyVersion:'CHAT_SOURCE_UNVERIFIED_V1'},
+    {...discussionFixture(),routeRefs:[]}, {...discussionFixture(),price:'0'},
+    {...discussionFixture(),routeRefs:[{...discussionFixture().routeRefs[0],kind:'NATIVE_PROVIDER_CALL'}]}]) {
+    assert.throws(()=>costProfileReport('1',[{...fixture(),discussion}]))
+  }
+})
+test('installed profile changes revision when actual discussion settings change without changing native settings', () => {
+  const native=fixture(),descriptor={skillKey:'summary',skillVersion:'1',packageSha256:H,skillInstallationId:'install',
+    quoteSpecBindings:[{capabilityId:'text.summary',capabilityVersion:'1',specSha:H}]}
+  const {profileId,revision,selectionPriority,scopePattern,...configuration}=native
+  const publish=installedCostProfiles();const a=publish([{descriptor,configuration,discussion:discussionFixture()}])
+  assert.equal(a[0].revision,'1');assert.deepEqual(a[0].discussion,discussionFixture())
+  const discussion=discussionFixture();discussion.contextPolicyVersion='b'.repeat(64)
+  const b=publish([{descriptor,configuration,discussion}]);assert.equal(b[0].revision,'2')
+  assert.deepEqual(a[0].routeRefs,b[0].routeRefs)
+})
+
+
+test('whole-task route bound counts distinct tariffs and rejects invalid discussion without changing revision', () => {
+  const discussion=discussionFixture(), reference=discussion.routeRefs[0]
+  const routes=Array.from({length:128},(_,i)=>({...reference,modelOrTool:`model-${i}`}))
+  assert.throws(()=>costProfileReport('1',[{...fixture(),routeRefs:routes,discussion}]))
+  const shared={...discussion,routeRefs:[routes[0]]}
+  const report=costProfileReport('1',[{...fixture(),routeRefs:routes,discussion:shared}])
+  assert.equal(report.profiles[0].routeRefs.length,128)
+  const publish=installedCostProfiles(), native=measuredInstallation()
+  const first=publish([{...native,discussion}])
+  for(const bad of [null,undefined,false,{}]) {
+    assert.throws(()=>publish([{...native,discussion:bad}]))
+    assert.deepEqual(publish([{...native,discussion}]),first)
+  }
+})

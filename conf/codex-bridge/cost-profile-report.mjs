@@ -77,7 +77,7 @@ export function costConfigurationObservation(input) {
 }
 
 function profile(input) {
-  keys(input, PROFILE_KEYS)
+  keys(input, Object.hasOwn(input, 'discussion') ? [...PROFILE_KEYS, 'discussion'] : PROFILE_KEYS)
   const slots = list(input.scopePattern, 128, true).map((s, index) => {
     keys(s, SLOT_KEYS)
     if (decimal(s.slot, INT_MAX) !== String(index)) invalid()
@@ -92,6 +92,13 @@ function profile(input) {
   const configuration=costConfigurationObservation(Object.fromEntries(CONFIGURATION_KEYS.map(k=>[k,input[k]])))
   const result = { profileId: id(input.profileId, 128), revision: decimal(input.revision, LONG_MAX, true),
     selectionPriority: decimal(input.selectionPriority, INT_MAX), scopePattern: slots, ...configuration }
+  if (Object.hasOwn(input, 'discussion')) {
+    const discussion = costConfigurationObservation(input.discussion)
+    if (discussion.capturePolicyVersion !== 'TASK_DISCUSSION_TEXT_V1' || discussion.routeRefs.length !== 1
+        || discussion.routeRefs[0].kind !== 'MODEL_RESPONSE' || discussion.routeRefs[0].component !== 'INFERENCE') invalid()
+    if (new Set([...configuration.routeRefs, ...discussion.routeRefs].map(r => JSON.stringify(r))).size > 128) invalid()
+    result.discussion = discussion
+  }
   return { ...result, measurementSha: digest(result) }
 }
 
@@ -150,7 +157,7 @@ export function installedCostProfiles() {
         const identity = scopePattern.length === 1
           ? [first.skillKey, first.capabilityId, first.capabilityVersion]
           : ['MEASURED_SCOPE_V1', scopePattern]
-        profiles.push({ ...configuration, profileId: digest(identity),
+        profiles.push({ ...configuration, ...(Object.hasOwn(measurement, 'discussion') ? { discussion: measurement.discussion } : {}), profileId: digest(identity),
           revision: '1', selectionPriority: '0', scopePattern })
       }
     }
