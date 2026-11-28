@@ -700,10 +700,10 @@ test('claimed text turns use separate captures and resume the original thread; u
 })
 
 // A real CLI call, but never a real provider or credential. Explicit LOCAL builder selector supplies the fixed binary.
-test('managed text discussion drives real isolated CLI through the source ledger and loopback TLS', {skip:process.env.CYF_NATIVE_EXECUTION_ISOLATION_PROBE!=='1'}, async t=>{
+for (const measured of [false,true]) test(`managed text discussion drives real isolated CLI through the source ledger and loopback TLS (measured=${measured})`, {skip:process.env.CYF_NATIVE_EXECUTION_ISOLATION_PROBE!=='1'}, async t=>{
   const {mkdirSync,writeFileSync,readdirSync}=await import('node:fs'), {execFileSync}=await import('node:child_process')
   const {createServer}=await import('node:https'),{resolveManagedRuntimeProfile,normalizeInboundMessage}=await import('../agent-client.mjs')
-  const {parseManagedChatScopes}=await import('../managed-chat-scope-config.mjs'), {TypedInspectionProfileRuntime}=await import('../typed-inspection-profile.mjs')
+  const {parseManagedChatScopes}=await import('../managed-chat-scope-config.mjs'), {TypedInspectionProfileRuntime,TextDiscussionProfileRuntime}=await import('../typed-inspection-profile.mjs')
   const {recoverStoppedDiscussionCapture}=await import('../metered-request-capture.mjs')
   const root=mkdtempSync(resolve(tmpdir(),'managed-discussion-'));let server,runtime
   t.after(async()=>{try{await runtime?.dispose()}finally{if(server?.listening)await new Promise(ok=>server.close(ok));rmSync(root,{recursive:true,force:true})}})
@@ -732,7 +732,9 @@ test('managed text discussion drives real isolated CLI through the source ledger
       carrierEvidencePath:file('unused-carrier'),carrierEvidenceDigest:'sha256:'+'1'.repeat(64),supportedInputs:[{mediaKind:'text',mimeType:'text/plain',carrier:'DIRECT_TEXT',carrierContractDigest:'sha256:'+'2'.repeat(64)}]}}
   const p=resolveManagedRuntimeProfile({agentId,profileId:scope.profileId,managedGeneration:generation,managedTenantId:m.tenantId,managedClientId:m.clientId,managedOwnerJiacn:m.ownerJiacn,
     codexBin:process.env.CYF_CODEX_BIN,codexHome:home,typedInspectionCaBundlePath:file('ca'),chatReasoningEffort:'medium',inputCarriers:true},{workspaceFileApiOrigin:origin},undefined,parseManagedChatScopes(JSON.stringify({schemaVersion:1,authorizations:[scope]})))
-  assert.equal(p.chatEngine,'app-server');runtime=new TypedInspectionProfileRuntime({profile:p,materializerRoot:p.typedInspectionRootDir,stateRoot:p.typedInspectionStateRoot})
+  assert.equal(p.chatEngine,'app-server');runtime=new (measured?TextDiscussionProfileRuntime:TypedInspectionProfileRuntime)({profile:p,materializerRoot:p.typedInspectionRootDir,stateRoot:p.typedInspectionStateRoot})
+  if(measured){await runtime.measure();assert.equal(calls,0);assert.ok(runtime.discussionCostConfiguration())}
+  const expectedClose=measured?'DRAINED':'SEALED_INCOMPLETE'
   const inbox=new PersistentChatInbox({rootDir:root,profile:p});inbox.initialize();const store=bindingStore();const {key}=await inbox.accept(m),item=inbox.claim(key);parent=inbox.discussionCaptureSubject(key,false).parent
   const result=await runClaimedDiscussion(p,m,{runtime,current:()=>true,bindingStore:store,catalog:{apiOrigin:origin,nativeFetch:async()=>new Response(JSON.stringify({protocolVersion:1,requestId:'r1',code:'E0',msg:'ok',data:{schemaVersion:'1',tools:[],skills:[]}}),{status:200,headers:{'X-Request-Id':'r1'}})},
     controls:{openDiscussion:(rt,current)=>rt.openDiscussionAdapter(inbox,key,current),markPrepared:x=>inbox.markPrepared(item,x),isCancelled:()=>false,markRunning:(_,x)=>inbox.markRunning(item,x),
@@ -741,10 +743,14 @@ test('managed text discussion drives real isolated CLI through the source ledger
   const response=read(resolve(dir(),readdirSync(dir()).find(n=>/^response-.*-1\.json$/.test(n))));assert.equal(response.runId,m.dispatchId)
   assert.equal(response.observation.reportedUsage.input_tokens,12);assert.equal(response.observation.reportedUsage.output_tokens,3);assert.equal(response.observation.actualBillingIdentity,null)
   assert.deepEqual(response.observation.measuredQuantities?.tokens,{INPUT:'12',CACHED_INPUT:'0',OUTPUT:'3'})
-  const localSeal=read(resolve(dir(),'usage-capture-finalized.json'));assert.equal(localSeal.closeState,'SEALED_INCOMPLETE');assert.equal(runtime.conversationOwners.size,0)
+  const localSeal=read(resolve(dir(),'usage-capture-finalized.json'));assert.equal(localSeal.closeState,expectedClose,JSON.stringify(localSeal));assert.equal(runtime.conversationOwners.size,0)
+  if(measured){
+    assert.deepEqual(read(resolve(dir(),'plan.json')).observation.costConfiguration,runtime.discussionCostConfiguration())
+    assert.equal(read(resolve(dir(),'plan.json')).observation.coveragePolicyVersion,'TASK_DISCUSSION_TEXT_V1')
+  }
   assert.equal(localSeal.executionId,m.turnId);assert.equal(localSeal.runId,m.dispatchId)
   inbox.recoveryRequired(item,result.recoveryReason);const restored=new PersistentChatInbox({rootDir:root,profile:p});restored.initialize()
-  const marker=await recoverStoppedDiscussionCapture(restored,key,()=>assert.equal(runtime.conversationOwners.size,0));assert.equal(marker.closeState,'SEALED_INCOMPLETE');assert.equal(calls,1)
+  const marker=await recoverStoppedDiscussionCapture(restored,key,()=>assert.equal(runtime.conversationOwners.size,0));assert.equal(marker.closeState,expectedClose,JSON.stringify(marker));assert.equal(calls,1)
   const firstParent=parent, firstRecord=inbox.findByKey(key).record, firstThread=firstRecord.preparation.engineThreadId
   const secondWire=JSON.parse(JSON.stringify(wire));secondWire.turnId+='-second';secondWire.dispatchId+='-second';secondWire.messageId+='-second';secondWire.dedupeKey+='-second'
   const facts=secondWire.factsManifest
@@ -763,6 +769,6 @@ test('managed text discussion drives real isolated CLI through the source ledger
   assert.equal(secondResponse.executionId,active.turnId);assert.equal(secondResponse.runId,active.dispatchId)
   assert.equal(secondResponse.observation.reportedUsage.input_tokens,12);assert.equal(secondResponse.observation.reportedUsage.output_tokens,3)
   assert.deepEqual(secondResponse.observation.measuredQuantities?.tokens,{INPUT:'12',CACHED_INPUT:'0',OUTPUT:'3'})
-  assert.equal(read(resolve(dir(),'usage-capture-finalized.json')).closeState,'SEALED_INCOMPLETE')
+  assert.equal(read(resolve(dir(),'usage-capture-finalized.json')).closeState,expectedClose)
   assert.equal(runtime.conversationOwners.size,0);assert.ok(observations.every(x=>x.hasPrewrite&&!x.hasCaptureField&&x.keyMatched))
 })
