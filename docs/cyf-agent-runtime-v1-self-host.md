@@ -584,3 +584,18 @@ or costs. Registration and dispatch retain separate authority; configuring a pri
 scope does not authorize a task. Production pricing still needs API capability specs,
 route bindings, genuine reviewed whole-task observations and the approved shared-group
 policy. This configuration is not a substitute for those inputs or a release receipt.
+
+
+### Task text-discussion cost measurement
+
+Text-only task discussion uses a separate measured execution owner under
+`workspaceFileRootDir/.discussion-runtime/<subject-scope>/{probes,state}`.
+It reuses the subject's configured native provider selection and chat model, with
+Responses-only restricted egress. It does not reuse material or native execution
+HOME, import material carrier evidence, or enable file-reading tools. Existing
+material capabilities are unchanged. No new operator switch or quote-time model
+call is introduced. Initialization measures the actual engine/network policy;
+registration, cost profiles, and captured dispatch all use that same owner.
+An unavailable measurement does not invent complete costs or material readiness.
+This implementation alone does not enable multi-turn/material capture on the API;
+those original admission and complete-task evidence constraints still apply.
