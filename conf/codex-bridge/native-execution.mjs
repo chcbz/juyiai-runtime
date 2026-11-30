@@ -130,6 +130,13 @@ export async function runNativeExecution({ command, inputs, entries, store, chec
       return artifact && command ? undefined : artifact || command
     }
     if (local.localArtifactCall) local.localArtifactCall = localCostCall
+    // Code-mode wraps these client tools in local JS, with fresh per-execution
+    // HOME and the same metered provider route. Never attest network/image/domain
+    // adapters or a source that invoked an unaccounted engine tool/sub-agent.
+    let unsupportedCodeSource=false
+    if(artifactCall && !networkAccess && !domainSocket && !nativeImage)
+      local.localCodeMode=requestModel=>requestModel===model && !unsupportedCodeSource
+        && store.read('native-turn')?.executionId===command.executionId
     if (nativeImage) {
       const imageBinding = store.read('native-image-binding')
       const pinned = entries[0]?.descriptor
@@ -210,6 +217,9 @@ export async function runNativeExecution({ command, inputs, entries, store, chec
       onAccepted: turn => session.bindTurn(turn),
       onToolEvent: event => {
         if (!event.itemId) return
+        const current=store.read('native-turn')
+        if(current?.executionId===command.executionId && current.threadId===event.threadId && current.turnId===event.turnId
+            && ['item/started','item/completed'].includes(event.method) && !['commandExecution','dynamicToolCall','fileChange'].includes(event.type))unsupportedCodeSource=true
         // Keep only source association, not tool stdout, hidden reasoning or secrets.
         store.write(`native-tool-${skillDigest({ threadId: event.threadId, turnId: event.turnId, itemId: event.itemId })}`, { threadId: event.threadId, turnId: event.turnId, itemId: event.itemId, method: event.method, type: event.type || null, status: event.status || null })
         if (artifactCall && skillId(event.itemId) && event.method === 'item/completed'

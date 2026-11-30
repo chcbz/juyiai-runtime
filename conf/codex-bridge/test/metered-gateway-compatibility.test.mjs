@@ -87,3 +87,18 @@ test('stateless reasoning summary and opaque encrypted history are text context,
  assert.ok(read([reasoning,{type:'function_call_output',call_id:'unbound',output:'x'}]).includes('REQUEST_TOOL_HISTORY_UNBOUND'))
  assert.ok(read([reasoning,{role:'user',content:[{type:'input_image',image_url:'x'}]}]).includes('REQUEST_NON_TEXT_INPUT'))
 })
+
+
+test('code-mode text history needs a native owner, matching model, local exec declaration and paired IDs',()=>{
+ const call={type:'custom_tool_call',id:'c1',call_id:'local1',name:'exec',input:'private code'},output={type:'custom_tool_call_output',call_id:'local1',output:[{type:'input_text',text:'private output'}]}
+ const tools=[{type:'custom',name:'exec',format:{type:'text'}}]
+ const read=(input=[call,output],declarations=tools,owner=m=>m==='fixture')=>{const p=requestCostScope(4096,()=>undefined,owner);const b=Buffer.from(JSON.stringify({model:'fixture',input,tools:declarations}));for(let i=0;i<b.length;i+=3)p.push(b.subarray(i,i+3));return p.finish(true)}
+ assert.deepEqual(read(),[])
+ assert.deepEqual(read([{type:'additional_tools',role:'developer',tools},call,output],[]),[])
+ for(const owner of [null,()=>false,()=>undefined,m=>m==='other'])assert.ok(read([call,output],tools,owner).includes('REQUEST_TOOL_HISTORY_UNBOUND'))
+ assert.ok(read([call,output],[]).includes('REQUEST_TOOL_HISTORY_UNBOUND'))
+ for(const input of [[call],[call,output,output],[output],[{...call,name:'unknown'},output],[call,{...output,call_id:'other'}],[call,{type:'function_call_output',call_id:'local1',output:'x'}]])assert.ok(read(input).length>0)
+ for(const input of [[{...call,input:{}},output],[call,call,output],[{...call,extra:true},output]])assert.ok(read(input).includes('REQUEST_COST_SCOPE_UNKNOWN'))
+ assert.ok(read([call,{...output,output:[{type:'input_image',image_url:'fixture'}]}]).includes('REQUEST_NON_TEXT_INPUT'))
+ assert.ok(read([call,output],[...tools,{type:'web_search'}]).includes('REQUEST_PROVIDER_TOOL_OR_UNKNOWN'))
+})

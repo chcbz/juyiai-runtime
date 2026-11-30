@@ -3,13 +3,15 @@
 // tool invocations. Their actual execution still needs its own dispatch/source policy.
 import { projectedJson } from './metered-response-json.mjs'
 const harmlessScalar=new Set(['model','instructions','stream','store','parallel_tool_calls','max_output_tokens','prompt_cache_key','service_tier','temperature','top_p','truncation'])
-export function requestCostScope(budget,localArtifactCall) {
+export function requestCostScope(budget,localArtifactCall,localCodeMode) {
   const flags=new Set(),decoder=new TextDecoder('utf-8',{fatal:true});let parser,broken=false
   const unknown=()=>flags.add('REQUEST_COST_SCOPE_UNKNOWN')
+  const codeCalls=new Set(),codeOutputs=new Set();let codeDeclared=false,codeHistory=false,requestModel=null
   function value(parent,key,kind){
     if(!parent){if(kind==='object')return 'request';unknown();return 'skip'}
     if(parent==='skip')return 'skip'
     if(parent==='request'){
+      if(key==='model'&&kind==='string')return 'requestModel'
       if(key==='input'&&kind==='string')return 'skip'
       if((key==='input'||key==='tools')&&kind==='array')return key
       if(key==='tool_choice'&&kind==='string')return 'choice'
@@ -20,7 +22,7 @@ export function requestCostScope(budget,localArtifactCall) {
       if(harmlessScalar.has(key)&&!['object','array'].includes(kind))return 'skip'
     } else if(parent==='tools'&&kind==='object')return {tool:true,namespace:false}
     else if(parent.tool){
-      if(['type','execution'].includes(key)&&kind==='string')return {toolField:key,toolOwner:parent}
+      if(['type','execution','name'].includes(key)&&kind==='string')return {toolField:key,toolOwner:parent}
       if(key==='tools'&&kind==='array')return 'tools' // validate every nested declaration, regardless of member order
       if(['name','description'].includes(key)&&kind==='string'||key==='strict'&&kind==='atom'||['parameters','format'].includes(key)&&kind==='object')return 'skip'
     } else if(parent==='input'&&kind==='object')return {item:true}
@@ -30,7 +32,7 @@ export function requestCostScope(budget,localArtifactCall) {
       if(['content','output'].includes(key)&&kind==='array')return 'content'
       if(key==='summary'&&kind==='array')return 'reasoningSummary'
       if(key==='encrypted_content'&&kind==='string')return 'skip'
-      if(['id','status','phase','arguments','output','content'].includes(key)&&kind==='string')return 'skip'
+      if(['id','status','phase','arguments','input','output','content'].includes(key)&&kind==='string')return 'skip'
     } else if(parent==='reasoningSummary'&&kind==='object')return 'summaryPart'
     else if(parent==='summaryPart'){
       if(key==='type'&&kind==='string')return 'summaryType'
@@ -52,8 +54,9 @@ export function requestCostScope(budget,localArtifactCall) {
     else if(parent==='includes'&&kind==='string')return 'include'
     unknown();return 'skip'
   }
-  const enums=new Set(['choice','partType','include','reasoningContext','summaryType'])
+  const enums=new Set(['choice','partType','include','reasoningContext','summaryType','requestModel'])
   const inspect={value,read:role=>!!role?.toolOwner||!!role?.itemOwner||!!role?.formatOwner||enums.has(role),scalar(role,v){
+    if(role==='requestModel')requestModel=v
     if(role==='reasoningContext'&&v!=='all_turns')unknown()
     if(role==='choice'&&!['auto','none','required'].includes(v))unknown()
     if(role?.toolOwner){role.toolOwner[role.toolField]=v;role.toolOwner.namespace=role.toolOwner.type==='namespace'}
@@ -74,6 +77,17 @@ export function requestCostScope(budget,localArtifactCall) {
         if(!keys.has('summary')||!allow('type','id','status','summary','encrypted_content'))unknown()
       } else if(role.type==='additional_tools'){
         if(role.role!=='developer'||!keys.has('tools')||!allow('type','id','role','tools'))unknown()
+      } else if(role.type==='custom_tool_call'||role.type==='custom_tool_call_output'){
+        // The fixed engine's local code interpreter is a client tool. It has no
+        // separate provider charge. Only its native, no-network owner can attest
+        // this scope; arbitrary custom tools and unpaired history stay unknown.
+        codeHistory=true
+        if(role.type==='custom_tool_call'){
+          if(role.name!=='exec'||!role.call_id||codeCalls.has(role.call_id)||codeCalls.size>=256
+              ||!keys.has('input')||!allow('type','id','status','call_id','name','input'))unknown()
+          else codeCalls.add(role.call_id)
+        }else if(!codeCalls.has(role.call_id)||codeOutputs.has(role.call_id)||!keys.has('output')||!allow('type','id','status','call_id','output'))flags.add('REQUEST_TOOL_HISTORY_UNBOUND')
+        else codeOutputs.add(role.call_id)
       } else if(role.type==='function_call'||role.type==='function_call_output'){
         const call=role.type==='function_call',name=role.call_id&&localArtifactCall?.(role.call_id)
         if(!name||(call?name!==role.name||!keys.has('arguments')||!allow('type','id','call_id','name','arguments','status'):
@@ -81,6 +95,7 @@ export function requestCostScope(budget,localArtifactCall) {
       } else unknown()
     }
     if(role?.tool){
+      if(role.type==='custom'&&role.name==='exec')codeDeclared=true
       if(!keys.has('type')||role.namespace!==keys.has('tools'))unknown()
       // Client search is a local discovery declaration, not a hosted provider
       // invocation. Its actual call/output still fails closed as unknown history.
@@ -97,6 +112,8 @@ export function requestCostScope(budget,localArtifactCall) {
   parser=projectedJson(false,budget,inspect)
   return {push(chunk){if(!broken)try{parser.push(decoder.decode(chunk,{stream:true}))}catch{broken=true;parser=null}},finish(ended){
     if(!broken&&ended)try{parser.push(decoder.decode());parser.finish()}catch{broken=true}
-    if(broken||!ended)unknown();return [...flags].sort()
+    if(broken||!ended)unknown()
+    if(codeHistory&&(codeCalls.size!==codeOutputs.size||!codeDeclared||localCodeMode?.(requestModel)!==true))flags.add('REQUEST_TOOL_HISTORY_UNBOUND')
+    return [...flags].sort()
   }}
 }

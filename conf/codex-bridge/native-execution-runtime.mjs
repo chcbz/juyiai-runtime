@@ -133,7 +133,8 @@ export class NativeExecutionProfileRuntime extends IsolatedEngineProfileRuntime 
       }
       if (slot.meteredCapture) {
         phase('metered-egress-start')
-        egress = this._meteredEgress(egressOptions, slot.meteredCapture, nativeExecution.localArtifactCall)
+        egress = this._meteredEgress(egressOptions, slot.meteredCapture, nativeExecution.localArtifactCall,
+          slot.costConfiguration?.capturePolicyVersion==='NATIVE_LOCAL_ARTIFACT_TEXT_V1'?nativeExecution.localCodeMode:undefined)
         await egress.start(); checkActive()
       }
       phase('request-state-and-skill-view')

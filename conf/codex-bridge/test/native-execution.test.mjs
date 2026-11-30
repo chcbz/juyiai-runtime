@@ -286,6 +286,10 @@ test('local shell cost history requires a completed event in the admitted execut
     options.onAccepted({ threadId: 'thread1', turnId: 'turn1' })
     const event = { threadId:'thread1', turnId:'turn1', itemId:'shell1', method:'item/completed', type:'commandExecution', status:'completed' }
     assert.equal(policy.localArtifactCall('shell1'), undefined)
+    assert.equal(policy.localCodeMode(f.request.model),true)
+    assert.equal(policy.localCodeMode('not-the-selected-model'),false)
+    options.onToolEvent({...event,type:'collabAgentToolCall',threadId:'foreign'})
+    assert.equal(policy.localCodeMode(f.request.model),true)
     for (const change of [{threadId:'foreign'}, {turnId:'foreign'}, {method:'item/started'}, {status:'inProgress'}, {type:'mcpToolCall'}]) {
       options.onToolEvent({...event,...change})
       assert.equal(policy.localArtifactCall('shell1'), undefined)
@@ -293,6 +297,7 @@ test('local shell cost history requires a completed event in the admitted execut
     options.onToolEvent(event)
     assert.equal(policy.localArtifactCall('shell1'), 'exec_command')
     assert.equal(policy.localArtifactCall('unobserved'), undefined)
+    assert.equal(policy.localCodeMode(f.request.model),false) // same-turn unaccounted MCP event above permanently excludes code mode
     return run(options)
   }
   await runNativeExecution(f.request)
