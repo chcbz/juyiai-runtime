@@ -75,3 +75,15 @@ test('structured text output schemas do not hide unbound tools, attachments or u
   assert.ok(check(format,{tools:[{type:'web_search'}]}).includes('REQUEST_PROVIDER_TOOL_OR_UNKNOWN'))
   assert.ok(check(format,{input:[{type:'function_call_output',call_id:'unknown',output:'text'}]}).includes('REQUEST_TOOL_HISTORY_UNBOUND'))
 })
+
+
+test('stateless reasoning summary and opaque encrypted history are text context, never hosted tools',()=>{
+ const read=(items)=>{const p=requestCostScope(1024);const b=Buffer.from(JSON.stringify({model:'fixture',input:items,include:['reasoning.encrypted_content']}));for(let i=0;i<b.length;i+=7)p.push(b.subarray(i,i+7));return p.finish(true)}
+ const reasoning={type:'reasoning',id:'reason_fixture',summary:[{type:'summary_text',text:'private-summary'.repeat(1000)}],encrypted_content:'opaque'.repeat(10000)}
+ assert.deepEqual(read([reasoning,{role:'user',content:'follow up'}]),[])
+ assert.deepEqual(read([{type:'reasoning',summary:[]}]),[])
+ for(const change of [{summary:{}},{summary:[{type:'input_image',text:'x'}]},{summary:[{type:'summary_text'}]},{summary:[{type:'summary_text',text:'x',unknown:true}]},{encrypted_content:{}},{unexpected:0},{type:'web_search_call'},{summary:undefined}])
+  assert.ok(read([{...reasoning,...change}]).includes('REQUEST_COST_SCOPE_UNKNOWN'))
+ assert.ok(read([reasoning,{type:'function_call_output',call_id:'unbound',output:'x'}]).includes('REQUEST_TOOL_HISTORY_UNBOUND'))
+ assert.ok(read([reasoning,{role:'user',content:[{type:'input_image',image_url:'x'}]}]).includes('REQUEST_NON_TEXT_INPUT'))
+})

@@ -28,7 +28,13 @@ export function requestCostScope(budget,localArtifactCall) {
       if(key==='tools'&&kind==='array')return 'tools' // additional_tools must pass the same nested declaration checks
       if(['type','call_id','name','role'].includes(key)&&kind==='string')return {itemField:key,itemOwner:parent}
       if(['content','output'].includes(key)&&kind==='array')return 'content'
+      if(key==='summary'&&kind==='array')return 'reasoningSummary'
+      if(key==='encrypted_content'&&kind==='string')return 'skip'
       if(['id','status','phase','arguments','output','content'].includes(key)&&kind==='string')return 'skip'
+    } else if(parent==='reasoningSummary'&&kind==='object')return 'summaryPart'
+    else if(parent==='summaryPart'){
+      if(key==='type'&&kind==='string')return 'summaryType'
+      if(key==='text'&&kind==='string')return 'skip'
     } else if(parent==='content'&&kind==='object')return 'part'
     else if(parent==='part'){
       if(key==='type'&&kind==='string')return 'partType'
@@ -46,13 +52,14 @@ export function requestCostScope(budget,localArtifactCall) {
     else if(parent==='includes'&&kind==='string')return 'include'
     unknown();return 'skip'
   }
-  const enums=new Set(['choice','partType','include','reasoningContext'])
+  const enums=new Set(['choice','partType','include','reasoningContext','summaryType'])
   const inspect={value,read:role=>!!role?.toolOwner||!!role?.itemOwner||!!role?.formatOwner||enums.has(role),scalar(role,v){
     if(role==='reasoningContext'&&v!=='all_turns')unknown()
     if(role==='choice'&&!['auto','none','required'].includes(v))unknown()
     if(role?.toolOwner){role.toolOwner[role.toolField]=v;role.toolOwner.namespace=role.toolOwner.type==='namespace'}
     if(role?.itemOwner)role.itemOwner[role.itemField]=v
     if(role?.formatOwner)role.formatOwner.type=v
+    if(role==='summaryType'&&v!=='summary_text')unknown()
     if(role==='partType'&&!['input_text','output_text'].includes(v))flags.add('REQUEST_NON_TEXT_INPUT')
     if(role==='include'&&v!=='reasoning.encrypted_content')unknown()
   },close(role,keys){
@@ -61,6 +68,10 @@ export function requestCostScope(budget,localArtifactCall) {
       const allow=(...fields)=>[...keys].every(k=>fields.includes(k))
       if(role.type==null||role.type==='message'){
         if(!allow('type','id','role','status','phase','content')||!keys.has('role')||!keys.has('content'))unknown()
+      } else if(role.type==='reasoning'){
+        // Stateless reasoning history is opaque/text context, not a provider tool
+        // invocation. Validate its shape without retaining summaries or ciphertext.
+        if(!keys.has('summary')||!allow('type','id','status','summary','encrypted_content'))unknown()
       } else if(role.type==='additional_tools'){
         if(role.role!=='developer'||!keys.has('tools')||!allow('type','id','role','tools'))unknown()
       } else if(role.type==='function_call'||role.type==='function_call_output'){
@@ -81,6 +92,7 @@ export function requestCostScope(budget,localArtifactCall) {
       else if(!['text','json_object'].includes(role.type)||keys.size!==1)unknown()
     }
     if(role==='part'&&!keys.has('type'))unknown()
+    if(role==='summaryPart'&&(!keys.has('type')||!keys.has('text')))unknown()
   }}
   parser=projectedJson(false,budget,inspect)
   return {push(chunk){if(!broken)try{parser.push(decoder.decode(chunk,{stream:true}))}catch{broken=true;parser=null}},finish(ended){
