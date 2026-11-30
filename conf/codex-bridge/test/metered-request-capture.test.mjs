@@ -147,6 +147,10 @@ for (const admitted of [false,true,'artifact','answer','file','skill-file','scop
     const events=[{type:'response.created',response:{id}}]
     if(admitted==='code-file')events.push({type:'response.output_item.done',output_index:0,item:{type:'reasoning',id:'reason_'+calls.length,summary:[{type:'summary_text',text:'synthetic summary'}],encrypted_content:'synthetic_opaque'}})
     events.push({type:'response.output_item.done',output_index:admitted==='code-file'?1:0,item},{type:'response.completed',response:{id,status:'completed',usage:{input_tokens:10,output_tokens:2,total_tokens:12,input_tokens_details:{cached_tokens:3},output_tokens_details:{reasoning_tokens:1}}}})
+    if(admitted==='code-file'){
+      const shape=value=>Array.isArray(value)?value.map(shape):value && typeof value==='object'?Object.fromEntries(Object.entries(value).map(([k,v])=>[k,['type','role','name','execution'].includes(k)?v:shape(v)])):typeof value
+      console.log('synthetic request structural shape '+JSON.stringify({sequence:calls.length,shape:shape(body)}))
+    }
     if(admitted==='code-file')console.log('synthetic code request metadata '+JSON.stringify({sequence:calls.length,fields:Object.keys(body),tools:body.tools?.map(x=>({type:x.type,name:x.name})),history:calls.at(-1).toolHistory,itemType:item.type,catalog:body.input?.filter(x=>x.type==='additional_tools').flatMap(x=>x.tools).map(x=>({type:x.type,name:x.name,tools:x.tools?.map(y=>({type:y.type,name:y.name}))})),output:body.input?.filter(x=>x.type==='custom_tool_call_output').map(x=>x.output)}))
     res.writeHead(200,{'Content-Type':'text/event-stream'});for(const event of events)res.write(`data: ${JSON.stringify(event)}\n\n`);res.end()
   });await new Promise(resolve=>upstream.listen(0,'127.0.0.1',resolve));t.after(()=>{upstream.closeAllConnections();return new Promise(resolve=>upstream.close(resolve))})
@@ -237,7 +241,7 @@ for (const admitted of [false,true,'artifact','answer','file','skill-file','scop
         for(const seq of [1,2,3,4]){
           const linked=await actualRead(`request-${seq}-2`);const o=(await actualRead(`response-${linked.observation.sourceAttemptId}-1`)).observation
           assert.equal(o.reportedUsage.input_tokens,10);assert.equal(o.actualBillingIdentity,null)
-          assert.ok(o.measuredQuantities,JSON.stringify(o.reasonCodes))
+          assert.ok(o.measuredQuantities,JSON.stringify({sequence:seq,reasons:o.reasonCodes}))
           assert.deepEqual(o.measuredQuantities.tokens,{INPUT:'7',CACHED_INPUT:'3',OUTPUT:'2'})
         }
         await recoverStoppedMeteredRoot(actual,()=>assert.equal(runtime.activeAdapters.size,0));assert.deepEqual((await actualRead('plan')).observation.dispatchGroup,group)
