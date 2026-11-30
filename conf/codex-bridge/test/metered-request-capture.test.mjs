@@ -395,7 +395,10 @@ test('dispatch group commits to launch configuration, not an individual command 
     toolchain:{shell:'/bin/sh',files:[{sourcePath:'/private/bin',sandboxPath:'/bin/sh',sha256:'binary'}]}}
   const settings={binarySha256:'cli',engineVersion:'1',channelNamespace:'route',model:'model',effort:'medium',instructionsSha256:'instructions',toolPolicyRef:'local',coveragePolicyVersion:'unverified'}
   const group=nativeDispatchGroup(binding,settings);const moved=structuredClone(binding);moved.executionId='two';moved.input.inode=42;moved.skills[0].packageRoot='/elsewhere';moved.toolchain.files[0].sourcePath='/relocated';assert.deepEqual(nativeDispatchGroup(moved,settings),group)
-  assert.equal(nativeDispatchGroup(binding,{...settings,model:null}),null);assert.equal(nativeDispatchGroup(binding,{...settings,effort:null}),null)
+  assert.equal(nativeDispatchGroup(binding,{...settings,model:null}),null)
+  const defaultPolicy=nativeDispatchGroup(binding,{...settings,effort:null});assert.ok(defaultPolicy)
+  assert.notEqual(defaultPolicy.executionConfigSha256,group.executionConfigSha256)
+  assert.deepEqual(nativeDispatchGroup(binding,{...settings,effort:undefined}),defaultPolicy)
   for(const key of Object.keys(settings))assert.notEqual(nativeDispatchGroup(binding,{...settings,[key]:'different'}).executionConfigSha256,group.executionConfigSha256)
   moved.toolchain.files[0].sha256='changed';assert.notEqual(nativeDispatchGroup(moved,settings).toolConfigSha256,group.toolConfigSha256)
   const {read}=await openRoot(t,{dispatchGroup:group});const plan=(await read('plan')).observation
