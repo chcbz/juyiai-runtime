@@ -138,12 +138,16 @@ export class SkillUsageDelivery {
     }
     if(live){
       const batch=meteredBatch(),list=this.pendingMetered||[],start=(this.meteredCursor||0)%Math.max(1,list.length)
-      for(let i=0;i<list.length&&batch.left&&Date.now()<batch.until;i++){
+      for(let i=0;i<list.length&&batch.left&&batch.remaining()>0;i++){
         const index=(start+i)%list.length,{store,command}=list[index];this.meteredCursor=index+1
         const retry=this.usageRetries.get(command.executionId);if(retry&&this.now()<retry.nextAt)continue
+        const acknowledgedBefore=batch.acknowledged
         try{await deliverMetered(store,this.request.bind(this),batch);this.usageRetries.delete(command.executionId)}
         catch(error){if(/^SKILL_(?:SESSION|STORE|SCOPE)_/.test(error.code||''))throw error
-          const attempt=Math.min((retry?.attempt||0)+1,6);this.usageRetries.set(command.executionId,{attempt,nextAt:this.now()+Math.floor(Math.min(300000,15000*2**(attempt-1))*(0.8+0.2*this.random()))});errors.push({executionId:command.executionId,code:error.code||'METERED_USAGE_DELIVERY_FAILED'})}
+          // A partially delivered batch is not a growing consecutive outage. Keep the
+          // original nonzero retry delay, but reset escalation only on durable progress.
+          const progress=error.code==='SKILL_TRANSPORT_UNKNOWN'&&batch.acknowledged>acknowledgedBefore
+          const attempt=progress?1:Math.min((retry?.attempt||0)+1,6);this.usageRetries.set(command.executionId,{attempt,nextAt:this.now()+Math.floor(Math.min(300000,15000*2**(attempt-1))*(0.8+0.2*this.random()))});errors.push({executionId:command.executionId,code:error.code||'METERED_USAGE_DELIVERY_FAILED'})}
       }
     }
     return errors

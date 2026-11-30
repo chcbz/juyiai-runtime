@@ -21,12 +21,12 @@ function validateAck(a,e){
     typeof l.revision!=='string'||!/^([1-9][0-9]*)$/.test(l.revision)||BigInt(l.revision)!==BigInt(e.expectedRevision)+1n||
     !['PRICED','PENDING_USAGE','PENDING_PRICE'].includes(l.status)||(l.status==='PRICED'?typeof l.costYuan!=='string'||!/^(0|[1-9][0-9]*)(\.[0-9]+)?$/.test(l.costYuan):l.costYuan!==null))bad()
 }
-export function meteredBatch(){return {left:8,until:Date.now()+3000}}
-// Chat verifies immutable files before and between calls. Only time inside a network
+export function meteredBatch(now){return discussionBatch(now)}
+// Both lanes verify immutable files before and between calls. Only time inside a network
 // attempt spends this allowance; receipt lookup after an ambiguous POST spends it too.
 export function discussionBatch(now=()=>performance.now()){
   let remaining=3000
-  return {left:8, remaining:()=>remaining, async measure(send){
+  return {left:8, acknowledged:0, remaining:()=>remaining, async measure(send){
     const start=now()
     try{return await send()}finally{remaining=Math.max(0,remaining-(now()-start))}
   }}
@@ -110,6 +110,8 @@ async function deliverSubject(parent,executionId,runId,path,request,batch,sealed
       ack=await send(`${path}/receipts/${receiptId}`,'GET',undefined)
     }
     validateAck(ack,raw);await persist(acks,ackKey,ack)
+    // Progress means an authenticated ACK durably persisted, never an attempted POST.
+    batch.acknowledged=(batch.acknowledged||0)+1
   }
   if(expectations&&checked!==expectations.size)bad() // A file disappeared after seal verification.
   return !pending&&sealed&&epochs[0].keys.includes('plan')&&epochs[0].keys.includes('capture-final-1')&&

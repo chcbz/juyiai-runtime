@@ -665,9 +665,9 @@ test('stopped recovery cannot finalize a different frozen dispatch snapshot for 
   await recoverStoppedMeteredRoot(store,()=>{})
 })
 
-test('discussion budget excludes local audit and charges failed and successful transport attempts',async()=>{
-  const {discussionBatch}=await import('../metered-usage-delivery.mjs')
-  let clock=0;const batch=discussionBatch(()=>clock)
+for(const name of ['discussionBatch','meteredBatch'])test(`${name} excludes local audit and charges failed and successful transport attempts`,async()=>{
+  const module=await import('../metered-usage-delivery.mjs')
+  let clock=0;const batch=module[name](()=>clock)
   clock+=8000;assert.equal(batch.remaining(),3000);assert.equal(batch.left,8)
   await assert.rejects(batch.measure(async()=>{clock+=2410;throw new TypeError('lost response')}),TypeError)
   clock+=9000;assert.equal(batch.remaining(),590)
@@ -847,4 +847,27 @@ test('real text-only discussion owner measures without carrier evidence and laun
     } finally { await lease.close() }
   } finally { await runtime.dispose() }
   assert.equal(runtime.discussionCostConfiguration(),null)
+})
+
+
+test('native delivery backs off outages but resets escalation only after durable progress',async t=>{
+  const {store,capture}=await openRoot(t)
+  await capture.dispatch(()=>{})
+  const config={rootDir:store.directory,apiOrigin:'https://fixture.invalid',scope:{agentId:'agent',tenantId:'tenant',ownerJiacn:'owner'},agentId:'agent',runtimeInstanceId:'rt',getRuntimeHeaders:()=>assert.fail('no auth'),fetchFn:()=>assert.fail('no transport')}
+  let now=100000,successful=0,allow=1
+  const lane=new SkillUsageDelivery({...config,now:()=>now,random:()=>1})
+  lane.pendingMetered=[{store,command:store.command}]
+  lane.request=async(path,method,raw)=>{
+    if(method!=='POST'||successful>=allow)throw Object.assign(new Error('lost transport'),{code:'SKILL_TRANSPORT_UNKNOWN'})
+    successful++
+    return {...Object.fromEntries(['schemaVersion','executionId','runId','captureId','recordId','receiptId','sourceRevision','evidenceSha256'].map(k=>[k,raw[k]])),acceptance:'DURABLE',acceptedAt:123,ledger:null}
+  }
+  const retry=()=>lane.usageRetries.get(store.command.executionId)
+  assert.equal((await lane.deliverPendingUsage()).length,1);assert.equal(successful,1);assert.equal(retry().attempt,1);assert.equal(retry().nextAt,now+15000)
+  assert.deepEqual(await lane.deliverPendingUsage(),[]);assert.equal(successful,1)
+  now=retry().nextAt;assert.equal((await lane.deliverPendingUsage()).length,1);assert.equal(retry().attempt,2)
+  now=retry().nextAt;allow=2;assert.equal((await lane.deliverPendingUsage()).length,1);assert.equal(successful,2);assert.equal(retry().attempt,1);assert.equal(retry().nextAt,now+15000)
+  // A bad ACK must neither count as progress nor soften the integrity failure.
+  now=retry().nextAt;lane.request=async()=>({schemaVersion:2})
+  assert.equal((await lane.deliverPendingUsage())[0].code,'METERED_USAGE_RECEIPT_CONFLICT');assert.equal(retry().attempt,2)
 })
