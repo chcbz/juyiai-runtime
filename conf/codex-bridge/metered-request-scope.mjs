@@ -113,7 +113,11 @@ export function requestCostScope(budget,localArtifactCall,localCodeMode) {
   return {push(chunk){if(!broken)try{parser.push(decoder.decode(chunk,{stream:true}))}catch{broken=true;parser=null}},finish(ended){
     if(!broken&&ended)try{parser.push(decoder.decode());parser.finish()}catch{broken=true}
     if(broken||!ended)unknown()
-    if(codeHistory&&(codeCalls.size!==codeOutputs.size||!codeDeclared||localCodeMode?.(requestModel)!==true))flags.add('REQUEST_TOOL_HISTORY_UNBOUND')
+    // A child engine can begin with plain text, not tool history. Every request
+    // on this native route must use the owner's measured model/source scope.
+    // Never price a child model at the parent model's configured rate.
+    if(localCodeMode && localCodeMode(requestModel)!==true)flags.add('REQUEST_TOOL_HISTORY_UNBOUND')
+    if(codeHistory&&(codeCalls.size!==codeOutputs.size||!codeDeclared||!localCodeMode))flags.add('REQUEST_TOOL_HISTORY_UNBOUND')
     return [...flags].sort()
   }}
 }

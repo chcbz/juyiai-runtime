@@ -102,3 +102,11 @@ test('code-mode text history needs a native owner, matching model, local exec de
  assert.ok(read([call,{...output,output:[{type:'input_image',image_url:'fixture'}]}]).includes('REQUEST_NON_TEXT_INPUT'))
  assert.ok(read([call,output],[...tools,{type:'web_search'}]).includes('REQUEST_PROVIDER_TOOL_OR_UNKNOWN'))
 })
+
+
+test('native plain child requests cannot inherit a different model or an untracked source price',()=>{
+ const read=(model,owner)=>{const p=requestCostScope(4096,undefined,owner);p.push(Buffer.from(JSON.stringify({model,input:'plain child text'})));return p.finish(true)}
+ assert.deepEqual(read('fixture',m=>m==='fixture'),[])
+ assert.ok(read('other',m=>m==='fixture').includes('REQUEST_TOOL_HISTORY_UNBOUND'))
+ assert.ok(read('fixture',()=>false).includes('REQUEST_TOOL_HISTORY_UNBOUND'))
+})

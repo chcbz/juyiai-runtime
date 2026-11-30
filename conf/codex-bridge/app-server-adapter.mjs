@@ -738,7 +738,9 @@ export class AppServerAdapter extends EventEmitter {
     ].includes(frame.method)
     if (toolNotification) {
       const p = frame.params || {}; const item = p.item || {}
-      if (['commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall', 'collabAgentToolCall', 'subAgentActivity', 'webSearch', 'imageGeneration'].includes(item.type) || frame.method !== 'item/started' && frame.method !== 'item/completed') {
+      if (['commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall', 'collabAgentToolCall', 'subAgentActivity', 'webSearch', 'imageGeneration'].includes(item.type)
+          || this.nativeExecution && !['userMessage', 'agentMessage', 'agent_message', 'reasoning', 'plan', 'contextCompaction'].includes(item.type)
+          || frame.method !== 'item/started' && frame.method !== 'item/completed') {
         // Progress is not an execution receipt. Do not expose raw command output.
         this.emit('tool', { threadId: p.threadId, turnId: p.turnId, itemId: item.id || p.itemId, method: frame.method, type: item.type, status: item.status })
       }
