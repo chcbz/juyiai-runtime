@@ -27,6 +27,8 @@ export function requestCostScope(budget,localArtifactCall,localCodeMode) {
       if(['name','description'].includes(key)&&kind==='string'||key==='strict'&&kind==='atom'||['parameters','format'].includes(key)&&kind==='object')return 'skip'
     } else if(parent==='input'&&kind==='object')return {item:true}
     else if(parent.item){
+      if(key==='content')parent.contentKind=kind
+      if(key==='content'&&kind==='atom')return {nullContentOwner:parent}
       if(key==='tools'&&kind==='array')return 'tools' // additional_tools must pass the same nested declaration checks
       if(['type','call_id','name','role'].includes(key)&&kind==='string')return {itemField:key,itemOwner:parent}
       if(['content','output'].includes(key)&&kind==='array')return 'content'
@@ -55,7 +57,8 @@ export function requestCostScope(budget,localArtifactCall,localCodeMode) {
     unknown();return 'skip'
   }
   const enums=new Set(['choice','partType','include','reasoningContext','summaryType','requestModel'])
-  const inspect={value,read:role=>!!role?.toolOwner||!!role?.itemOwner||!!role?.formatOwner||enums.has(role),scalar(role,v){
+  const inspect={value,read:role=>!!role?.nullContentOwner||!!role?.toolOwner||!!role?.itemOwner||!!role?.formatOwner||enums.has(role),scalar(role,v){
+    if(role?.nullContentOwner)role.nullContentOwner.nullContent=v===null
     if(role==='requestModel')requestModel=v
     if(role==='reasoningContext'&&v!=='all_turns')unknown()
     if(role==='choice'&&!['auto','none','required'].includes(v))unknown()
@@ -70,11 +73,12 @@ export function requestCostScope(budget,localArtifactCall,localCodeMode) {
     if(role?.item){
       const allow=(...fields)=>[...keys].every(k=>fields.includes(k))
       if(role.type==null||role.type==='message'){
-        if(!allow('type','id','role','status','phase','content')||!keys.has('role')||!keys.has('content'))unknown()
+        if(!allow('type','id','role','status','phase','content')||!keys.has('role')||!keys.has('content')||!['string','array'].includes(role.contentKind))unknown()
       } else if(role.type==='reasoning'){
         // Stateless reasoning history is opaque/text context, not a provider tool
         // invocation. Validate its shape without retaining summaries or ciphertext.
-        if(!keys.has('summary')||!allow('type','id','status','summary','encrypted_content'))unknown()
+        if(!keys.has('summary')||!allow('type','id','status','summary','encrypted_content','content')
+            ||keys.has('content')&&(role.contentKind!=='atom'||!role.nullContent))unknown()
       } else if(role.type==='additional_tools'){
         if(role.role!=='developer'||!keys.has('tools')||!allow('type','id','role','tools'))unknown()
       } else if(role.type==='custom_tool_call'||role.type==='custom_tool_call_output'){

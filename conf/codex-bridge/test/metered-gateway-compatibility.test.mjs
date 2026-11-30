@@ -82,6 +82,9 @@ test('stateless reasoning summary and opaque encrypted history are text context,
  const reasoning={type:'reasoning',id:'reason_fixture',summary:[{type:'summary_text',text:'private-summary'.repeat(1000)}],encrypted_content:'opaque'.repeat(10000)}
  assert.deepEqual(read([reasoning,{role:'user',content:'follow up'}]),[])
  assert.deepEqual(read([{type:'reasoning',summary:[]}]),[])
+ assert.deepEqual(read([{...reasoning,content:null}]),[])
+ for(const content of [false,0,'opaque',[],[{type:'input_text',text:'unexpected'}],{}])assert.ok(read([{...reasoning,content}]).includes('REQUEST_COST_SCOPE_UNKNOWN'))
+ assert.ok(read([{role:'user',content:null}]).includes('REQUEST_COST_SCOPE_UNKNOWN'))
  for(const change of [{summary:{}},{summary:[{type:'input_image',text:'x'}]},{summary:[{type:'summary_text'}]},{summary:[{type:'summary_text',text:'x',unknown:true}]},{encrypted_content:{}},{unexpected:0},{type:'web_search_call'},{summary:undefined}])
   assert.ok(read([{...reasoning,...change}]).includes('REQUEST_COST_SCOPE_UNKNOWN'))
  assert.ok(read([reasoning,{type:'function_call_output',call_id:'unbound',output:'x'}]).includes('REQUEST_TOOL_HISTORY_UNBOUND'))

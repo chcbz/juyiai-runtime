@@ -147,11 +147,6 @@ for (const admitted of [false,true,'artifact','answer','file','skill-file','scop
     const events=[{type:'response.created',response:{id}}]
     if(admitted==='code-file')events.push({type:'response.output_item.done',output_index:0,item:{type:'reasoning',id:'reason_'+calls.length,summary:[{type:'summary_text',text:'synthetic summary'}],encrypted_content:'synthetic_opaque'}})
     events.push({type:'response.output_item.done',output_index:admitted==='code-file'?1:0,item},{type:'response.completed',response:{id,status:'completed',usage:{input_tokens:10,output_tokens:2,total_tokens:12,input_tokens_details:{cached_tokens:3},output_tokens_details:{reasoning_tokens:1}}}})
-    if(admitted==='code-file'){
-      const shape=value=>Array.isArray(value)?value.map(shape):value && typeof value==='object'?Object.fromEntries(Object.entries(value).map(([k,v])=>[k,['type','role','name','execution'].includes(k)?v:shape(v)])):typeof value
-      console.log('synthetic request structural shape '+JSON.stringify({sequence:calls.length,shape:shape(body)}))
-    }
-    if(admitted==='code-file')console.log('synthetic code request metadata '+JSON.stringify({sequence:calls.length,fields:Object.keys(body),tools:body.tools?.map(x=>({type:x.type,name:x.name})),history:calls.at(-1).toolHistory,itemType:item.type,catalog:body.input?.filter(x=>x.type==='additional_tools').flatMap(x=>x.tools).map(x=>({type:x.type,name:x.name,tools:x.tools?.map(y=>({type:y.type,name:y.name}))})),output:body.input?.filter(x=>x.type==='custom_tool_call_output').map(x=>x.output)}))
     res.writeHead(200,{'Content-Type':'text/event-stream'});for(const event of events)res.write(`data: ${JSON.stringify(event)}\n\n`);res.end()
   });await new Promise(resolve=>upstream.listen(0,'127.0.0.1',resolve));t.after(()=>{upstream.closeAllConnections();return new Promise(resolve=>upstream.close(resolve))})
   const runtime=new NativeExecutionProfileRuntime({profile:{profileId:'metered-test',agentId:admitted==='answer'?'agt_00000000000000000000000000000002':'agent',chatModel:model,chatReasoningEffort:'medium',codexBin:process.env.CYF_CODEX_BIN,codexHome:sourceHome,typedInspectionProviderNetwork:'restricted-proxy',typedInspectionProviderId:'fixture',typedInspectionProviderBaseUrl:`https://127.0.0.1:${upstream.address().port}/custom`,typedInspectionNetworkConnectTimeoutMs:2000,typedInspectionCaBundlePath:cert},materializerRoot,stateRoot,nativeToolchain:measureMinimalNativeExecutionToolchain(admitted==='code-file'?{nodeBin:process.execPath}:{})})
@@ -213,11 +208,6 @@ for (const admitted of [false,true,'artifact','answer','file','skill-file','scop
         await assert.rejects(readRoot('epoch-1/source-1'),{code:'ENOENT'});return
       }
       const pricing=admitted==='scope-file' ? measureInstalledScopeConfiguration(runtime,entries,[],null,null,null) : admitted==='skill-file' ? comparePreparedInstructionConfiguration(runtime,comparisonOutputs,entries[0],[],null,null,null,true) : compareProspectiveTaskConfiguration(runtime,{scopeKind:'TASK',outputs:comparisonOutputs,entries,skillConfiguration:[],privateTools:null,toolPolicyRef:command.toolPolicyRef},true,true)
-      if(admitted==='code-file'){
-        const {AppServerAdapter}=await import('../app-server-adapter.mjs'),frame=AppServerAdapter.prototype._frame
-        AppServerAdapter.prototype._frame=function(f){if(f.method?.startsWith('item/') && f.params?.item)console.log('synthetic item metadata '+JSON.stringify({method:f.method,threadId:f.params.threadId,turnId:f.params.turnId,id:f.params.item.id,type:f.params.item.type,name:f.params.item.name,namespace:f.params.item.namespace,status:f.params.item.status,fields:Object.keys(f.params.item)}));return frame.call(this,f)}
-        t.after(()=>AppServerAdapter.prototype._frame=frame)
-      }
       const result=await runNativeExecution({command,inputs:[],entries,store:actual,checkActive(){},profileRuntime:runtime,model,effort:'medium',signal:t.signal})
       const actualConfiguration=(await actualRead('plan')).observation.costConfiguration
       assert.ok(actualConfiguration,'actual launch must write independently observed semantics into PLAN')
