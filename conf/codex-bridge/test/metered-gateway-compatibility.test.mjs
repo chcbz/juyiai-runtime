@@ -113,3 +113,24 @@ test('native plain child requests cannot inherit a different model or an untrack
  assert.ok(read('other',m=>m==='fixture').includes('REQUEST_TOOL_HISTORY_UNBOUND'))
  assert.ok(read('fixture',()=>false).includes('REQUEST_TOOL_HISTORY_UNBOUND'))
 })
+
+
+test('assistant output text accepts only empty annotation and logprob metadata, independent of field order',()=>{
+ const check=part=>{
+  const s=requestCostScope(4096),raw=JSON.stringify({model:'fixture',input:[{type:'message',role:'assistant',phase:'commentary',content:[part]}]})
+  for(const b of Buffer.from(raw))s.push(Buffer.from([b]))
+  return s.finish(true)
+ }
+ for(const part of [
+  {type:'output_text',text:'private text',annotations:[],logprobs:[]},
+  {logprobs:[],annotations:[],text:'private text',type:'output_text'},
+  {type:'output_text',text:'private text',annotations:[]},
+  {type:'output_text',text:'private text',logprobs:[]}
+ ])assert.deepEqual(check(part),[])
+ for(const change of [{annotations:[{type:'url_citation',url:'private'}]},{logprobs:[{token:'private',logprob:0}]},
+  {annotations:null},{logprobs:{}},{annotations:'private'},{annotations:[[]]},{logprobs:[null]},
+  {type:'input_text'},{type:undefined},{providerCost:0}]){
+   assert.ok(check({type:'output_text',text:'private text',annotations:[],logprobs:[],...change}).includes('REQUEST_COST_SCOPE_UNKNOWN'))
+ }
+ assert.ok(check({type:'output_image',text:'private',annotations:[]}).includes('REQUEST_NON_TEXT_INPUT'))
+})

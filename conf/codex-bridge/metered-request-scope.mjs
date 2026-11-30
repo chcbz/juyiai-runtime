@@ -39,9 +39,13 @@ export function requestCostScope(budget,localArtifactCall,localCodeMode) {
     else if(parent==='summaryPart'){
       if(key==='type'&&kind==='string')return 'summaryType'
       if(key==='text'&&kind==='string')return 'skip'
-    } else if(parent==='content'&&kind==='object')return 'part'
-    else if(parent==='part'){
-      if(key==='type'&&kind==='string')return 'partType'
+    } else if(parent==='content'&&kind==='object')return {part:true}
+    else if(parent.part){
+      if(key==='type'&&kind==='string')return {partOwner:parent}
+      // The fixed engine forwards empty output_text metadata in assistant history.
+      // Empty arrays carry no modality or hosted-tool invocation. Unknown/populated
+      // metadata stays outside this contract; never retain its text or tokens.
+      if(['annotations','logprobs'].includes(key)&&kind==='array')return 'emptyTextMetadata'
       if(key==='text'&&kind==='string')return 'skip'
       if(['image_url','file_id','file_data','audio'].includes(key)){flags.add('REQUEST_NON_TEXT_INPUT');return 'skip'}
     } else if(parent==='reasoningOptions'&&['effort','summary'].includes(key)&&kind==='string')return 'skip'
@@ -56,8 +60,8 @@ export function requestCostScope(budget,localArtifactCall,localCodeMode) {
     else if(parent==='includes'&&kind==='string')return 'include'
     unknown();return 'skip'
   }
-  const enums=new Set(['choice','partType','include','reasoningContext','summaryType','requestModel'])
-  const inspect={value,read:role=>!!role?.nullContentOwner||!!role?.toolOwner||!!role?.itemOwner||!!role?.formatOwner||enums.has(role),scalar(role,v){
+  const enums=new Set(['choice','include','reasoningContext','summaryType','requestModel'])
+  const inspect={value,read:role=>!!role?.nullContentOwner||!!role?.toolOwner||!!role?.itemOwner||!!role?.formatOwner||!!role?.partOwner||enums.has(role),scalar(role,v){
     if(role?.nullContentOwner)role.nullContentOwner.nullContent=v===null
     if(role==='requestModel')requestModel=v
     if(role==='reasoningContext'&&v!=='all_turns')unknown()
@@ -66,7 +70,7 @@ export function requestCostScope(budget,localArtifactCall,localCodeMode) {
     if(role?.itemOwner)role.itemOwner[role.itemField]=v
     if(role?.formatOwner)role.formatOwner.type=v
     if(role==='summaryType'&&v!=='summary_text')unknown()
-    if(role==='partType'&&!['input_text','output_text'].includes(v))flags.add('REQUEST_NON_TEXT_INPUT')
+    if(role?.partOwner){role.partOwner.type=v;if(!['input_text','output_text'].includes(v))flags.add('REQUEST_NON_TEXT_INPUT')}
     if(role==='include'&&v!=='reasoning.encrypted_content')unknown()
   },close(role,keys){
     if(role==='request'&&(!keys.has('input')||!keys.has('model')))unknown()
@@ -110,7 +114,7 @@ export function requestCostScope(budget,localArtifactCall,localCodeMode) {
       if(role.type==='json_schema'){if(!keys.has('schema'))unknown()}
       else if(!['text','json_object'].includes(role.type)||keys.size!==1)unknown()
     }
-    if(role==='part'&&!keys.has('type'))unknown()
+    if(role?.part&&(!keys.has('type')||(['annotations','logprobs'].some(k=>keys.has(k))&&role.type!=='output_text')))unknown()
     if(role==='summaryPart'&&(!keys.has('type')||!keys.has('text')))unknown()
   }}
   parser=projectedJson(false,budget,inspect)
