@@ -59,7 +59,7 @@ export class NativeExecutionProfileRuntime extends IsolatedEngineProfileRuntime 
     return measureProspectiveNativeGroup({verifiedOnly:preparedLocalBudget,profileTools,costResources,skills,skillConfiguration,tools,networkAccess,stateRoot:this.stateRoot,
       toolchain:this.nativeToolchain,modelCatalogSha256:this.nativeModelCatalog?.sha256 ?? null}, {
       ...route, childRouteSha256, binarySha256:schema.binarySha256, model:profile.chatModel || profile.codexModel,
-      effort:profile.chatReasoningEffort || (childRouteSha256 && imageParentEffort), toolPolicyRef, instructionsSha256 })
+      effort:profile.chatReasoningEffort || (childRouteSha256 ? imageParentEffort : undefined), toolPolicyRef, instructionsSha256 })
   }
   openNativeExecutionAdapter(inputDirectory, requestKey, requestBinding, { scratchDirectory, draftsDirectory, skills = [], skillConfiguration = [], nativeExecution, meteredCapture = null, meteredAdmission = null, requireExistingState = false } = {}) {
     if (nativeExecution) nativeExecution = Object.freeze({ ...nativeExecution, tools: structuredClone(nativeExecution.tools), ...(this.nativeModelCatalog ? { modelCatalogSha256: this.nativeModelCatalog.sha256 } : {}) })

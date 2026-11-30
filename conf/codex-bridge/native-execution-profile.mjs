@@ -207,8 +207,12 @@ export const NATIVE_NEUTRAL_MOUNT_TARGETS = Object.freeze(['.git', '.codex', '.a
 // Compatibility evidence about the local launch, not a provider invoice or a coverage verdict.
 // Call only with the validated layout. Keep the original per-run layout/command commitment separately.
 export function nativeDispatchGroup(binding, {binarySha256, engineVersion, channelNamespace, model, effort, instructionsSha256, toolPolicyRef, coveragePolicyVersion, childRouteSha256}) {
-  if ([model, effort, instructionsSha256, toolPolicyRef, engineVersion, binarySha256, channelNamespace, coveragePolicyVersion]
+  if ([model, instructionsSha256, toolPolicyRef, engineVersion, binarySha256, channelNamespace, coveragePolicyVersion]
       .some(value => typeof value !== 'string' || !value.trim()) || engineVersion === 'unknown') return null
+  // An omitted turn effort is the pinned engine's default policy, not an unknown
+  // explicit value. Commit that omission as null (never guess low/medium/high).
+  // The engine binary and loaded model catalogue remain in the same commitment.
+  if (effort != null && (typeof effort !== 'string' || (effort !== '' && !effort.trim()))) return null
   if (childRouteSha256 !== undefined && !hash(childRouteSha256)) return null
   const routeSha256 = childRouteSha256 === undefined ? skillDigest(['NATIVE_LOCAL_ROUTE_V1', channelNamespace, model])
     : skillDigest(['NATIVE_COMPOSITE_ROUTE_V1', channelNamespace, model, childRouteSha256])
@@ -217,7 +221,7 @@ export function nativeDispatchGroup(binding, {binarySha256, engineVersion, chann
     binding.toolchain.shell, binding.toolchain.files.map(x => [x.sandboxPath,x.sha256]),
     binding.networkAccess,binding.networkOrigins,binding.webSearch ?? null])
   const executionConfigSha256 = skillDigest(['NATIVE_DISPATCH_GROUP_V1',binarySha256,engineVersion,
-    routeSha256,toolConfigSha256,effort,instructionsSha256,binding.modelCatalogSha256 ?? null,
+    routeSha256,toolConfigSha256,effort || null,instructionsSha256,binding.modelCatalogSha256 ?? null,
     binding.sandboxUser,binding.neutralMountTargets,coveragePolicyVersion])
   return {version:'NATIVE_DISPATCH_GROUP_V1', executionConfigSha256,routeSha256,toolConfigSha256}
 }
@@ -278,7 +282,7 @@ export function nativeCostConfiguration(binding, settings, {profileTools, costRe
       || (binding.skills.length && settings.coveragePolicyVersion !== 'NATIVE_LOCAL_ARTIFACT_TEXT_V1' && !hash(settings.childRouteSha256)) || binding.skillConfiguration.length
       || binding.networkAccess || binding.networkOrigins.length || binding.webSearch || binding.businessApi) return null
   return {executionStrategyVersion:settings.toolPolicyRef,contextPolicyId:'native-execution-context-1',
-      contextPolicyVersion:skillDigest(['native-execution-context-1',settings.binarySha256,settings.engineVersion,settings.effort,
+      contextPolicyVersion:skillDigest(['native-execution-context-1',settings.binarySha256,settings.engineVersion,settings.effort || null,
         settings.instructionsSha256,binding.modelCatalogSha256 ?? null]),
       toolPolicyVersion:skillDigest(['native-execution-tools-1',settings.toolPolicyRef,profileTools,binding.skills.map(x=>[x.skillKey,x.packageTreeDigest]),
         binding.toolchain.shell,binding.toolchain.files.map(x=>[x.sandboxPath,x.sha256]),binding.sandboxUser,binding.neutralMountTargets]),

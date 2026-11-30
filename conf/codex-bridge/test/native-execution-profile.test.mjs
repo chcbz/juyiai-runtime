@@ -1053,3 +1053,32 @@ test('complete explicit scope measures one joint local execution, not a union of
   const before=calls;assert.equal(measureInstalledScopeConfiguration(runtime,paid,[],settings,null,null),null);assert.equal(calls,before)
   assert.equal(measureInstalledScopeConfiguration(runtime,[entries[0]],[],null,null,null),null)
 })
+
+
+test('omitted effort is a pinned engine-default policy shared by discovery and actual launch', () => {
+  const f=fixture()
+  try {
+    const settings={model:'model',engineVersion:'codex-cli-0.167.0',instructionsSha256:'a'.repeat(64),
+      binarySha256:'b'.repeat(64),channelNamespace:'provider',toolPolicyRef:'NATIVE_SKILL_SCRIPT_V1',coveragePolicyVersion:'NATIVE_LOCAL_ARTIFACT_TEXT_V1'}
+    const {skills,toolchain,stateRoot,nativeExecution}=f.options
+    const options={profileTools:nativeExecution.tools,costResources:[]}
+    const input={skills,toolchain:validateNativeExecutionToolchain(toolchain),stateRoot,skillConfiguration:[],
+      tools:nativeExecution.tools,networkAccess:false,modelCatalogSha256:null,verifiedOnly:true,...options}
+    const layout=prepareNativeExecutionLayout(f.options)
+    const expected=measureProspectiveNativeGroup(input,settings)
+    assert.ok(expected)
+    for(const effort of [undefined,null,'']) {
+      assert.deepEqual(nativeCostConfiguration(layout.binding,{...settings,effort},options),expected)
+      assert.deepEqual(measureProspectiveNativeGroup(input,{...settings,effort}),expected)
+    }
+    for(const effort of ['low','medium','high'])
+      assert.notEqual(nativeCostConfiguration(layout.binding,{...settings,effort},options).contextPolicyVersion,expected.contextPolicyVersion)
+    for(const effort of [false,0,{},' '])
+      assert.equal(nativeCostConfiguration(layout.binding,{...settings,effort},options),null)
+    assert.notEqual(nativeCostConfiguration(layout.binding,{...settings,binarySha256:'c'.repeat(64)},options).contextPolicyVersion,expected.contextPolicyVersion)
+    assert.notEqual(nativeCostConfiguration({...layout.binding,modelCatalogSha256:'d'.repeat(64)},settings,options).contextPolicyVersion,expected.contextPolicyVersion)
+    // Default policy never removes uncovered private/network costs.
+    assert.equal(nativeCostConfiguration({...layout.binding,networkAccess:true},settings,options),null)
+    assert.equal(nativeCostConfiguration(layout.binding,{...settings,model:''},options),null)
+  } finally {f.cleanup()}
+})
