@@ -618,7 +618,7 @@ test('metered text discussion stages only a route token without native execution
   }
 })
 
-test('discussion adapters never share an engine or cross a pending source watermark', async t => {
+async function discussionAdapterFixture(t) {
   const { root, runtime } = conversationStateFixture(t)
   const { PersistentChatInbox, validateChatDispatch } = await import('../chat-runtime.mjs')
   const wire = JSON.parse(readFileSync(new URL('../contracts/api-hosted-wire-v1.json', import.meta.url)))
@@ -626,8 +626,9 @@ test('discussion adapters never share an engine or cross a pending source waterm
   runtime.materializerRoot = root
   runtime.providerCaTrust = { path:resolve(root,'ca'), sha256:'sha256:'+createHash('sha256').update('fixture').digest('hex') }; writeFileSync(runtime.providerCaTrust.path,'fixture')
   const inbox = new PersistentChatInbox({ rootDir:root, profile:runtime.profile }); inbox.initialize()
-  const enroll = async (suffix, delivery = null) => {
+  const enroll = async (suffix, delivery = null, patch = {}) => {
     const m = structuredClone(wire); m.route='CHAT'; m.turnId+=suffix; m.dispatchId+=suffix; m.dedupeKey+=suffix
+    Object.assign(m, patch); m.dedupeKey=`${m.tenantId}:${m.ownerJiacn}:${m.clientId}:${m.dispatchId}`
     const f=m.factsManifest; f.participantAgentIds=[m.targetAgentId]; f.typedDeliberation={schemaVersion:5}; f.contextDelivery={schemaVersion:1,mode:'BOOTSTRAP',afterMessageId:'0',throughMessageId:'1',baseTurnId:null,engineThreadId:null}
     if(delivery) f.contextDelivery=delivery
     f.taskUsageCapture={protocol:'METERED_CAPTURE_V2',captureId:canonicalSha256(['CAPTURE_V2',m.turnId,m.dispatchId]).slice(7)}
@@ -647,6 +648,11 @@ test('discussion adapters never share an engine or cross a pending source waterm
     const a={typedInspectionEngineState:engineState,child:{},childClosed:false,readback:{tools:{data:[]}},shutdown:async()=>{a.childClosed=true}};engines.push(a);return a
   }
   runtime._initializeAndSeal=async a=>rmSync(a.typedInspectionEngineState.authPath)
+  return { runtime, inbox, enroll, routes, engines }
+}
+
+test('discussion adapters never share an engine or cross a pending source watermark', async t => {
+  const { runtime, inbox, enroll, routes, engines } = await discussionAdapterFixture(t)
   const delta={schemaVersion:1,mode:'DELTA',afterMessageId:'1',throughMessageId:'2',baseTurnId:'previous',engineThreadId:'original'}
   const missing=await enroll('-missing',delta)
   await assert.rejects(runtime.openDiscussionAdapter(inbox,missing),/CHAT_CONTEXT_BOOTSTRAP_REQUIRED/)
@@ -684,4 +690,40 @@ test('discussion cost configuration is independently measured and shared between
   assert.equal(runtime.discussionCostConfiguration({...schema,binarySha256:'b'.repeat(64)}),null)
   runtime.profile.typedInspectionSupportedInputs=[{carrier:'LOCAL_FILE'}];assert.equal(runtime.discussionCostConfiguration(),null)
   runtime.profile.typedInspectionSupportedInputs=[];runtime.measurement.providerSystemProxyEnabled=false;assert.equal(runtime.discussionCostConfiguration(),null)
+})
+
+
+test('metered bootstrap replaces only a proven unexecuted delta with a fresh dispatch capture', async t => {
+  const { runtime, inbox, enroll, routes, engines } = await discussionAdapterFixture(t)
+  const delta={schemaVersion:1,mode:'DELTA',afterMessageId:'1',throughMessageId:'2',baseTurnId:'previous',engineThreadId:'original'}
+  const key=await enroll('-old',delta), old=inbox.findByKey(key)
+  await assert.rejects(runtime.openDiscussionAdapter(inbox,key),/CHAT_CONTEXT_BOOTSTRAP_REQUIRED/)
+  assert.equal(routes.length,0); assert.equal(engines.length,0)
+  const replacement={schemaVersion:1,mode:'BOOTSTRAP',afterMessageId:'0',throughMessageId:'2',baseTurnId:null,engineThreadId:null,replacesDispatchId:old.record.message.dispatchId}
+  const newKey=await enroll('-replacement',replacement,{turnId:old.record.message.turnId})
+  // Merely naming a rejected dispatch, or having an error without durable proof,
+  // cannot authorize retirement or start a paid provider call.
+  await assert.rejects(runtime.openDiscussionAdapter(inbox,newKey),/CHAT_CONTEXT_REPLACEMENT_CONFLICT/)
+  assert.equal(routes.length,0); assert.equal(engines.length,0)
+  inbox.recoveryRequired(old,'CHAT_CONTEXT_BOOTSTRAP_REQUIRED','RECOVERY_REQUIRED',true)
+  const foreign=await enroll('-foreign',replacement,{turnId:old.record.message.turnId,requestId:'another-request'})
+  await assert.rejects(runtime.openDiscussionAdapter(inbox,foreign),/CHAT_CONTEXT_REPLACEMENT_CONFLICT/)
+  assert.equal(routes.length,0)
+  inbox.retireReplacedContext(inbox.findByKey(newKey).record.message) // Existing scheduler path.
+  const opened=await runtime.openDiscussionAdapter(inbox,newKey)
+  assert.equal(inbox.findByKey(key).record.state,'CANCELLED')
+  assert.equal(routes.length,1); assert.equal(engines.length,1)
+  assert.equal(routes[0].runId,opened.message.dispatchId)
+  assert.notEqual(routes[0].runId,old.record.message.dispatchId)
+  assert.equal(routes[0].executionId,old.record.message.turnId)
+  await opened.close(); await runtime.dispose()
+})
+
+test('metered bootstrap on a new Runtime accepts the API attempt without inventing old execution evidence', async t => {
+  const { runtime, inbox, enroll, routes } = await discussionAdapterFixture(t)
+  const plan={schemaVersion:1,mode:'BOOTSTRAP',afterMessageId:'0',throughMessageId:'2',baseTurnId:null,engineThreadId:null,replacesDispatchId:'old-dispatch-on-another-runtime'}
+  const key=await enroll('-fresh',plan), opened=await runtime.openDiscussionAdapter(inbox,key)
+  assert.equal(routes.length,1); assert.equal(routes[0].runId,opened.message.dispatchId)
+  assert.equal(inbox.listRecovery().length,0)
+  await opened.close(); await runtime.dispose()
 })

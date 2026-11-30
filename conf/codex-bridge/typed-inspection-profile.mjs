@@ -76,9 +76,13 @@ export class TypedInspectionProfileRuntime extends IsolatedEngineProfileRuntime 
     const facts = message.contextSnapshot.facts, profile = this.profile, delivery = contextDeliveryPlan(message)
     if (this.disposed || message.targetAgentId !== profile.agentId || usesChatFiles(profile) ||
         ![5, 6].includes(facts.typedDeliberation?.schemaVersion) || 'materialsInput' in facts || 'typedInspection' in facts ||
-        !delivery || delivery.replacesDispatchId ||
+        !delivery ||
         profile.typedInspectionProviderNetwork !== 'restricted-proxy' ||
         message.dedupeKey !== `${message.tenantId}:${message.ownerJiacn}:${message.clientId}:${message.dispatchId}`) fail('CHAT_METERED_ROUTE_UNAVAILABLE')
+    // A server-authorized bootstrap gets its own capture, not the rejected delta's
+    // source. Retire only a proven pre-execution rejection of the same identity;
+    // this remains idempotent when the scheduler already performed the check.
+    if (delivery.replacesDispatchId) inbox.retireReplacedContext(message)
     const conversation = chatConversationKey(profile, message)
     // A delta may only resume its existing private conversation. Never replace lost
     // native history with an empty HOME and send a partial context to the model.
