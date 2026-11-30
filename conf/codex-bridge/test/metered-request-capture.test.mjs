@@ -131,7 +131,7 @@ for (const admitted of [false,true,'artifact','answer','file','skill-file','scop
     if(['file','skill-file','scope-file','code-file'].includes(admitted) && calls.length<=3){
       const call=(name,args,ns)=>admitted==='code-file'?{id:'custom_'+calls.length,type:'custom_tool_call',call_id:'file_call_'+calls.length,name:'exec',input:`const r = await tools.${name}(${JSON.stringify(args)}); text(r);`}:({id:'fc_'+calls.length,type:'function_call',call_id:'file_call_'+calls.length,name,...(ns?{namespace:ns}:{}),arguments:JSON.stringify(args)})
       if(calls.length===1){
-        const catalog=body.tools.flatMap(t=>t.type==='namespace'?t.tools.map(tool=>({...tool,ns:t.name})):[t]);
+        const catalog=(body.tools??[]).flatMap(t=>t.type==='namespace'?t.tools.map(tool=>({...tool,ns:t.name})):[t]);
         const shell=admitted==='code-file'?{name:'exec_command'}:catalog.find(x=>['exec_command','shell_command','shell'].includes(x.name));
         const cmd='printf file-fixture > /outputs/result.txt';
         if(shell)item=call(shell.name,shell.name==='exec_command'?{cmd}:shell.name==='shell'?{command:['/bin/bash','-c',cmd]}:{command:cmd},shell.ns)
