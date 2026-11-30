@@ -25,6 +25,7 @@ export function projectedJson(event, budget, inspect=null) {
     f.state='after'
   }
   function endAtom(){const f=top(),s=schema(f);attribution?.atom(f.atomRole,raw);if(!['null','true','false'].includes(raw)&&!number.test(raw))syntax()
+    if(inspect?.read(f.inspectAtomRole))inspect.scalar(f.inspectAtomRole,JSON.parse(raw))
     put(f,s===NUM && /^(0|[1-9]\d*)$/.test(raw)?Number(raw):null);raw='';token=''}
   function open(c,f){const s=schema(f),obj=c==='{',out=obj && typeof s==='object'?Object.create(null):null
     if(stack.length>=Math.min(512,budget))limit()
@@ -51,6 +52,6 @@ export function projectedJson(event, budget, inspect=null) {
     if(f.state==='firstItem'&&c===']'){close(f,c);continue}
     if(c==='{'||c==='['){open(c,f);continue}
     if(c==='"'){token='string';attribution?.value(f.attributionRole,f.keys?f.key:null,'string');role=visit(f,'string');keep=schema(f)===STR||inspect?.read(role);raw=keep?'"':'';continue}
-    if(!/[-0-9ntf]/.test(c))syntax();visit(f,'atom');f.atomRole=attribution?.value(f.attributionRole,f.keys?f.key:null,'atom');token='atom';raw=c
+    if(!/[-0-9ntf]/.test(c))syntax();f.inspectAtomRole=visit(f,'atom');f.atomRole=attribution?.value(f.attributionRole,f.keys?f.key:null,'atom');token='atom';raw=c
   }},finish(){if(token==='atom')endAtom();if(token||stack.length!==1||root.state!=='done')syntax();const u=event?root.value?.response?.usage:root.value?.usage;if(u&&Object.hasOwn(u,'attribution'))delete u.attribution;if(u&&attribution?.invalid())u.unsupported=null;return root.value}}
 }
