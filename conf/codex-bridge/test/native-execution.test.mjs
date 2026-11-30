@@ -309,6 +309,7 @@ test('local shell cost history requires a completed event in the admitted execut
 for(const type of ['collabAgentToolCall','subAgentActivity','webSearch','imageGeneration','futurePaidTool'])
   test(`local code-mode costing permanently rejects the admitted turn's ${type} source`,async t=>{
     const f=fixture(t),open=f.request.profileRuntime.openNativeExecutionAdapter,run=f.adapter.runTurn;let policy
+    f.command.usageMode='RESPONSE_V2'
     f.request.profileRuntime.openNativeExecutionAdapter=async(...args)=>{policy=args[3].nativeExecution;return open(...args)}
     f.adapter.runTurn=async options=>{
       options.onAccepted({threadId:'thread1',turnId:'turn1'})
