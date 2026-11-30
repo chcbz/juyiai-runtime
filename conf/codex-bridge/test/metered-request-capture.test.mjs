@@ -144,8 +144,12 @@ for (const admitted of [false,true,'artifact','answer','file','skill-file','scop
       }
     }
     if(['artifact','answer'].includes(admitted)&&calls.length===2)calls[1].history=body.input.filter(x=>x.type?.startsWith('function_call')).map(x=>[x.type,x.call_id])
-    res.writeHead(200,{'Content-Type':'text/event-stream'});if(admitted==='code-file')res.write('data: '+JSON.stringify({type:'response.output_item.done',output_index:1,item:{type:'reasoning',id:'reason_'+calls.length,summary:[{type:'summary_text',text:'synthetic summary'}],encrypted_content:'synthetic_opaque'}})+'\n\n');for(const event of [{type:'response.created',response:{id}},{type:'response.output_item.done',output_index:0,item},{type:'response.completed',response:{id,status:'completed',usage:{input_tokens:10,output_tokens:2,total_tokens:12,input_tokens_details:{cached_tokens:3},output_tokens_details:{reasoning_tokens:1}}}}])res.write(`data: ${JSON.stringify(event)}\n\n`);res.end()
-  });await new Promise(resolve=>upstream.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>upstream.close(resolve)))
+    const events=[{type:'response.created',response:{id}}]
+    if(admitted==='code-file')events.push({type:'response.output_item.done',output_index:0,item:{type:'reasoning',id:'reason_'+calls.length,summary:[{type:'summary_text',text:'synthetic summary'}],encrypted_content:'synthetic_opaque'}})
+    events.push({type:'response.output_item.done',output_index:admitted==='code-file'?1:0,item},{type:'response.completed',response:{id,status:'completed',usage:{input_tokens:10,output_tokens:2,total_tokens:12,input_tokens_details:{cached_tokens:3},output_tokens_details:{reasoning_tokens:1}}}})
+    if(admitted==='code-file')console.log('synthetic code request metadata '+JSON.stringify({sequence:calls.length,fields:Object.keys(body),tools:body.tools?.map(x=>({type:x.type,name:x.name})),history:calls.at(-1).toolHistory,itemType:item.type}))
+    res.writeHead(200,{'Content-Type':'text/event-stream'});for(const event of events)res.write(`data: ${JSON.stringify(event)}\n\n`);res.end()
+  });await new Promise(resolve=>upstream.listen(0,'127.0.0.1',resolve));t.after(()=>{upstream.closeAllConnections();return new Promise(resolve=>upstream.close(resolve))})
   const runtime=new NativeExecutionProfileRuntime({profile:{profileId:'metered-test',agentId:admitted==='answer'?'agt_00000000000000000000000000000002':'agent',chatModel:model,chatReasoningEffort:'medium',codexBin:process.env.CYF_CODEX_BIN,codexHome:sourceHome,typedInspectionProviderNetwork:'restricted-proxy',typedInspectionProviderId:'fixture',typedInspectionProviderBaseUrl:`https://127.0.0.1:${upstream.address().port}/custom`,typedInspectionNetworkConnectTimeoutMs:2000,typedInspectionCaBundlePath:cert},materializerRoot,stateRoot,nativeToolchain:measureMinimalNativeExecutionToolchain()})
   const spawn=runtime._spawnAdapter.bind(runtime);let inspected=false
   runtime._spawnAdapter=async args=>{if(args.nativeExecution.executionId!=='exec1')return spawn(args);const staged=JSON.parse(await readFile(args.engineState.authPath));assert.match(staged.OPENAI_API_KEY,/^[a-f0-9]{64}$/);assert.notEqual(staged.OPENAI_API_KEY,'upstream-fixture-only');inspected=true;return spawn(args)}
@@ -207,10 +211,10 @@ for (const admitted of [false,true,'artifact','answer','file','skill-file','scop
       const pricing=admitted==='scope-file' ? measureInstalledScopeConfiguration(runtime,entries,[],null,null,null) : admitted==='skill-file' ? comparePreparedInstructionConfiguration(runtime,comparisonOutputs,entries[0],[],null,null,null,true) : compareProspectiveTaskConfiguration(runtime,{scopeKind:'TASK',outputs:comparisonOutputs,entries,skillConfiguration:[],privateTools:null,toolPolicyRef:command.toolPolicyRef},true,true)
       if(admitted==='code-file'){
         const {AppServerAdapter}=await import('../app-server-adapter.mjs'),frame=AppServerAdapter.prototype._frame
-        AppServerAdapter.prototype._frame=function(f){if(f.method?.startsWith('item/') && f.params?.item)t.diagnostic('synthetic item metadata '+JSON.stringify({method:f.method,threadId:f.params.threadId,turnId:f.params.turnId,id:f.params.item.id,type:f.params.item.type,name:f.params.item.name,namespace:f.params.item.namespace,status:f.params.item.status,fields:Object.keys(f.params.item)}));return frame.call(this,f)}
+        AppServerAdapter.prototype._frame=function(f){if(f.method?.startsWith('item/') && f.params?.item)console.log('synthetic item metadata '+JSON.stringify({method:f.method,threadId:f.params.threadId,turnId:f.params.turnId,id:f.params.item.id,type:f.params.item.type,name:f.params.item.name,namespace:f.params.item.namespace,status:f.params.item.status,fields:Object.keys(f.params.item)}));return frame.call(this,f)}
         t.after(()=>AppServerAdapter.prototype._frame=frame)
       }
-      const result=await runNativeExecution({command,inputs:[],entries,store:actual,checkActive(){},profileRuntime:runtime,model,effort:'medium'})
+      const result=await runNativeExecution({command,inputs:[],entries,store:actual,checkActive(){},profileRuntime:runtime,model,effort:'medium',signal:t.signal})
       const actualConfiguration=(await actualRead('plan')).observation.costConfiguration
       assert.ok(actualConfiguration,'actual launch must write independently observed semantics into PLAN')
       assert.deepEqual(actualConfiguration,pricing)
