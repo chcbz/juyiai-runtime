@@ -439,6 +439,75 @@ test('durable wire preserves action skill semver only at declared descriptor pat
   assert.throws(() => normalizeInboundMessage(changed), error => error.code === 'INVALID_LONG_WIRE_TYPE')
 })
 
+const scopedCostWire = () => {
+  const wire = apiWire()
+  const scope = { schemaVersion: 'CONFIRMED_SCOPE_V1', requirementRevision: '2',
+    requirementSha256: 'a'.repeat(64), scopeSha256: 'b'.repeat(64), inputSnapshotDigest: 'c'.repeat(64),
+    acceptanceText: 'Deliver guide.txt', workItems: [{ itemId: 'work-1', capabilityId: 'text-document',
+      capabilityVersion: '1.0.0', parameters: {}, deliverables: {
+        characters: { type: 'INTEGER', unit: 'unit/characters', value: '500' },
+        format: { type: 'ENUM', unit: 'unit/format', value: 'txt' }
+      }, inputRefs: [], dependsOn: [] }] }
+  const configuration = { executionStrategyVersion: 'task-discussion-1', contextPolicyId: 'task-discussion-context-1',
+    contextPolicyVersion: 'd'.repeat(64), toolPolicyVersion: 'e'.repeat(64), capturePolicyVersion: 'TASK_DISCUSSION_TEXT_V1',
+    routeRefs: [{ kind: 'MODEL_RESPONSE', component: 'INFERENCE', namespace: 'f'.repeat(64),
+      modelOrTool: 'model-fixture', normalizationBasis: 'RESPONSES_TEXT_TOKENS_V1' }] }
+  for (const layer of [wire, wire.payload]) {
+    for (const facts of [layer.factsManifest, layer.contextSnapshot.facts]) {
+      facts.confirmedScope = structuredClone(scope)
+      facts.discussionCostConfiguration = structuredClone(configuration)
+      facts.taskAuthority = { assignmentRevision: '2', grantVersion: '1', requirementRevision: '2' }
+    }
+    layer.contextHash = layer.contextSnapshot.contextHash = canonicalSha256({ sourceVector: layer.sourceVector, facts: layer.contextSnapshot.facts })
+  }
+  return wire
+}
+
+test('durable scoped CHAT retains semantic capability and measured policy versions through bound inbox admission', async () => {
+  const wire = scopedCostWire()
+  const root = mkdtempSync(resolve(tmpdir(), 'chat-scoped-'))
+  try {
+    const inbox = new PersistentChatInbox({ rootDir: root, profile }); inbox.initialize()
+    let deliveries = 0
+    for (const source of [wire, JSON.stringify(wire)]) {
+      const message = validateChatDispatch(normalizeInboundMessage(source))
+      assert.equal(message.durable, true)
+      assert.deepEqual(message.factsManifest, wire.factsManifest)
+      assert.deepEqual(message.contextSnapshot.facts, wire.contextSnapshot.facts)
+      const envelope = buildContextEnvelope(message)
+      assert.deepEqual(envelope.authoritative.facts.confirmedScope, wire.factsManifest.confirmedScope)
+      assert.equal(Object.hasOwn(envelope.authoritative.facts, 'discussionCostConfiguration'), false)
+      const receipt = await inbox.accept(message)
+      assert.equal(receipt.accepted, deliveries === 0)
+      assert.equal(receipt.duplicate, deliveries > 0)
+      deliveries++
+    }
+    assert.equal(new PersistentChatInbox({ rootDir: root, profile }).initialize().pending, 1)
+    const changed = structuredClone(wire)
+    for (const layer of [changed, changed.payload]) layer.factsManifest.confirmedScope.workItems[0].capabilityVersion = '2.0.0'
+    assert.throws(() => normalizeInboundMessage(changed), /CONTEXT_BINDING_MISMATCH/)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('scoped semantic version exceptions do not admit numeric or malformed authority revisions at any envelope path', () => {
+  const setters = [
+    facts => { facts.confirmedScope.requirementRevision = 2 },
+    facts => { facts.confirmedScope.workItems[0].stateVersion = '1.0.0' },
+    facts => { facts.taskAuthority.grantVersion = 1 },
+    facts => { facts.taskAuthority.assignmentRevision = '02' },
+    facts => { facts.discussionCostConfiguration.evidenceRevision = '9223372036854775808' },
+    facts => { facts.discussionCostConfiguration.routeRefs[0].capabilityVersion = '1.0.0' },
+    facts => { facts.unrelated = { capabilityVersion: '1.0.0', contextPolicyVersion: 'opaque' } }
+  ]
+  for (const payload of [false, true]) for (const snapshot of [false, true]) for (const set of setters) {
+    const wire = scopedCostWire(); const layer = payload ? wire.payload : wire
+    set(snapshot ? layer.contextSnapshot.facts : layer.factsManifest)
+    for (const source of [wire, JSON.stringify(wire)]) {
+      assert.throws(() => normalizeInboundMessage(source), error => error.code === 'INVALID_LONG_WIRE_TYPE')
+    }
+  }
+})
+
 test('durable inbox applies hard file and byte backpressure before acceptance', async () => {
   const root = mkdtempSync(resolve(tmpdir(), 'chat-capacity-'))
   try {
