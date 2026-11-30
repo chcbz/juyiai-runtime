@@ -25,3 +25,14 @@ test('actual configured CLI initializes without a version/schema contract', { sk
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+
+test('native cost observer receives unknown and child tool metadata without tool bodies',()=>{
+  const events=[],adapter={readback:{eventMethods:[]},nativeExecution:{},emit:(name,value)=>{if(name==='tool')events.push(value)}}
+  const types=['commandExecution','dynamicToolCall','collabAgentToolCall','subAgentActivity','webSearch','imageGeneration','futurePaidTool']
+  for(const type of [...types,'userMessage','agentMessage','reasoning','plan','contextCompaction'])
+    AppServerAdapter.prototype._frame.call(adapter,{method:'item/started',params:{threadId:'thread',turnId:'turn',item:{type,id:'item-'+type,status:'inProgress',text:'private-body',arguments:'private-arguments'}}})
+  assert.deepEqual(events.map(x=>x.type),types)
+  assert.ok(events.every(x=>Object.keys(x).sort().join(',')==='itemId,method,status,threadId,turnId,type'))
+  assert.equal(JSON.stringify(events).includes('private-'),false)
+})

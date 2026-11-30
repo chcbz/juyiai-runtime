@@ -304,3 +304,20 @@ test('local shell cost history requires a completed event in the admitted execut
   assert.equal(policy.localArtifactCall('stage1'), 'artifact_stage')
   assert.equal(policy.localArtifactCall('proposal1'), 'result_propose')
 })
+
+
+for(const type of ['collabAgentToolCall','subAgentActivity','webSearch','imageGeneration','futurePaidTool'])
+  test(`local code-mode costing permanently rejects the admitted turn's ${type} source`,async t=>{
+    const f=fixture(t),open=f.request.profileRuntime.openNativeExecutionAdapter,run=f.adapter.runTurn;let policy
+    f.request.profileRuntime.openNativeExecutionAdapter=async(...args)=>{policy=args[3].nativeExecution;return open(...args)}
+    f.adapter.runTurn=async options=>{
+      options.onAccepted({threadId:'thread1',turnId:'turn1'})
+      assert.equal(policy.localCodeMode(f.request.model),true)
+      options.onToolEvent({threadId:'thread1',turnId:'turn1',itemId:'child',type,method:'item/started',status:'inProgress'})
+      assert.equal(policy.localCodeMode(f.request.model),false)
+      options.onToolEvent({threadId:'thread1',turnId:'turn1',itemId:'shell',type:'commandExecution',method:'item/completed',status:'completed'})
+      assert.equal(policy.localCodeMode(f.request.model),false)
+      return run(options)
+    }
+    await runNativeExecution(f.request)
+  })
