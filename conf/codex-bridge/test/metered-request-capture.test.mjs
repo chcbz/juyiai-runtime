@@ -64,7 +64,7 @@ import { request as httpRequest } from 'node:http'
 import { connect } from 'node:net'
 import { execFileSync } from 'node:child_process'
 
-test('restricted metered listener: authenticated POST only, durable before TLS upstream, no model CONNECT or redirects', {timeout:15000}, async t=>{
+test('restricted metered listener: authenticated POST only, durable before upstream HTTP, no model CONNECT or redirects', {timeout:15000}, async t=>{
   const {capture,dir,read}=await openRoot(t,{engineVersion:'codex-cli-0.167.0',adapterVersion:'RESPONSES_TEXT_TOKENS_V1',coveragePolicyVersion:'TEXT_MODEL_ONLY_V1'})
   const tlsDir=await mkdtemp(join(tmpdir(),'fake-provider-'));t.after(()=>rm(tlsDir,{force:true,recursive:true}))
   const certPath=join(tlsDir,'cert'),keyPath=join(tlsDir,'key')
@@ -73,10 +73,12 @@ test('restricted metered listener: authenticated POST only, durable before TLS u
   const upstream=createHttpsServer({key:await readFile(keyPath),cert:ca},async(req,res)=>{
     const chunks=[];for await(const chunk of req) chunks.push(chunk)
     requests.push({path:req.url,headers:req.headers,body:Buffer.concat(chunks).toString(),pending:(await read(`request-${requests.length+1}-1`)).observation.resolution})
+    if(requests.length===6){req.socket.destroy();return}
     if(requests.length===2){res.writeHead(307,{Location:'https://invalid.example/'});res.end();return}
     if(requests.length>=3){res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({id:'r'+requests.length,status:'completed',usage:{input_tokens:5,total_tokens:9,output_tokens:4,input_tokens_details:{cached_tokens:2},output_tokens_details:{reasoning_tokens:1}}}));return}
     res.writeHead(200,{'Content-Type':'text/event-stream','Set-Cookie':'private=fixture'});res.write('data: ');res.end('fixture\n\n')
   });await new Promise(resolve=>upstream.listen(0,'127.0.0.1',resolve));t.after(()=>new Promise(resolve=>upstream.close(resolve)))
+  let connections=0;upstream.on('secureConnection',()=>{connections++})
   const dest=`127.0.0.1:${upstream.address().port}`, origin=`https://${dest}`
   const eg=new RestrictedProviderEgress({providerBaseUrl:`${origin}/custom`,networkConnectTimeoutMs:1000,additionalOrigins:[origin],
     meteredResponses:{capture,ca,getProviderKey:()=>'only-upstream'}});await eg.start();t.after(()=>eg.dispose())
@@ -90,12 +92,26 @@ test('restricted metered listener: authenticated POST only, durable before TLS u
   assert.equal((await post()).status,502);eg.attestation={measured:true};eg._assertOwner=async()=>{}
   for(const args of [{method:'GET'},{headers:{host:dest}},{path:`http://${host}/v1/responses`},{path:'/v1/other'}]) assert.equal((await post(args)).status,400)
   assert.equal((await post({headers:{authorization:'Bearer other'}})).status,403);assert.equal(requests.length,0)
-  const ok=await post();assert.equal(ok.body,'data: fixture\n\n');assert.equal(ok.headers['set-cookie'],undefined)
+  // An untrusted upstream must receive neither HTTP headers nor a metered attempt.
+  const untrusted=new RestrictedProviderEgress({providerBaseUrl:origin,networkConnectTimeoutMs:1000,
+    meteredResponses:{capture,getProviderKey:()=>'only-upstream'}});await untrusted.start();t.after(()=>untrusted.dispose())
+  untrusted.attestation={measured:true};untrusted._assertOwner=async()=>{}
+  const failed=await new Promise((resolve,reject)=>{const client=httpRequest({hostname:'127.0.0.1',port:untrusted.port,
+    method:'POST',path:'/v1/responses',headers:{host:`10.0.2.2:${untrusted.port}`,authorization:`Bearer ${untrusted.meteredRoute.sandboxToken()}`,'content-type':'application/json'}},r=>{r.resume();resolve(r.statusCode)});client.once('error',reject);client.end('{}')})
+  assert.equal(failed,502);assert.equal(requests.length,0);await assert.rejects(read('reserved-1'),{code:'ENOENT'})
+  let ownerChecks=0;eg._assertOwner=async()=>{if(++ownerChecks===2)throw Error('fixture revoked')}
+  assert.equal((await post()).status,502);assert.equal(requests.length,0);await assert.rejects(read('reserved-1'),{code:'ENOENT'})
+  eg._assertOwner=async()=>{};const ok=await post();assert.equal(ok.body,'data: fixture\n\n');assert.equal(ok.headers['set-cookie'],undefined)
   assert.equal(requests[0].pending,'PENDING');assert.equal(requests[0].path,'/custom/responses');assert.equal(requests[0].headers.authorization,'Bearer only-upstream');assert.equal(requests[0].headers['x-secret-fixture'],undefined);assert.equal(requests[0].body,'{"fixture":"正文"}')
   const redirect=await post();assert.equal(redirect.status,502);assert.equal(redirect.headers.location,undefined)
   const examples=[{input:'正文'},{input:'正文',tools:[{type:'web_search'}]},{input:[{role:'user',content:[{type:'input_image',image_url:'private-fixture'}]}]}]
   for(const [i,x] of examples.entries()){const body=JSON.stringify({model:'fixture',...x});const reply=await post({body});assert.equal(reply.status,200);assert.equal(JSON.parse(reply.body).id,'r'+(i+3));assert.equal(requests.at(-1).body,body)}
-  await mkdir(join(dir,'request-6-1.json'));assert.equal((await post()).status,502);assert.equal(requests.length,5)
+  // After the provider actually receives HTTP, a reset still has unknown cost.
+  const beforeReset=connections;assert.equal((await post()).status,502);assert.equal(requests.length,6)
+  assert.equal(connections,beforeReset+1);assert.equal(requests.at(-1).pending,'PENDING')
+  await mkdir(join(dir,'request-7-1.json'));assert.equal((await post()).status,502);assert.equal(requests.length,6)
+  assert.equal((await read('request-6-2')).observation.resolution,'UNRESOLVED')
+  assert.ok((await read('request-6-2')).observation.reasonCodes.includes('NO_RESPONSE_EVIDENCE'))
   await assert.rejects(capture.stopAndDrain(),{code:'METERED_CAPTURE_WRITE_INCOMPLETE'})
   for(const [i,reason] of [null,'REQUEST_PROVIDER_TOOL_OR_UNKNOWN','REQUEST_NON_TEXT_INPUT'].entries()){
     const req=await read('request-'+(i+3)+'-2'), obs=(await read('response-'+req.observation.sourceAttemptId+'-1')).observation
@@ -103,7 +119,7 @@ test('restricted metered listener: authenticated POST only, durable before TLS u
   }
   for(const entry of await readdir(dir,{withFileTypes:true})) {
     let text=entry.name
-    if(entry.isDirectory()) {assert.match(entry.name,/^(?:request-6-1\.json|response-owner-[a-f0-9]{64})$/);assert.deepEqual(await readdir(join(dir,entry.name)),[])}
+    if(entry.isDirectory()) {assert.match(entry.name,/^(?:request-7-1\.json|response-owner-[a-f0-9]{64})$/);assert.deepEqual(await readdir(join(dir,entry.name)),[])}
     else {assert.ok(entry.isFile());text+=await readFile(join(dir,entry.name),'utf8')}
     for(const secret of [token,'only-upstream','正文','private-fixture'])assert.equal(text.includes(secret),false)
   }
@@ -114,7 +130,7 @@ import { writeFile } from 'node:fs/promises'
 import { NativeExecutionProfileRuntime } from '../native-execution-runtime.mjs'
 import { measureMinimalNativeExecutionToolchain } from '../native-execution-profile.mjs'
 
-for (const admitted of [false,true,'artifact','answer','file','skill-file','scope-file','code-file','code-commentary','empty']) test(admitted==='code-commentary'?'real code-mode commentary history preserves complete measured cost':['code-file','code-commentary'].includes(admitted)?'real code-mode multi-round file delivery preserves complete measured cost':admitted==='scope-file'?'real complete multi-skill scope measures the exact launched configuration and all model usage':admitted==='skill-file'?'real installed local skill file delivery measures the same generic configuration as registration':['file','skill-file','scope-file','code-file','code-commentary'].includes(admitted)?'real text file delivery binds completed local shell history to complete model cost samples':admitted==='answer'?'prepared LOCAL_ANSWER group matches the metered structured answer actually delivered':admitted==='empty'?'real engine missing empty thread stays unresolved without another source, turn or model call':admitted==='artifact'?'real metered native execution ties its second request to the successful result proposal':admitted ? 'admitted V2 profile measures the CLI, persists before real TLS and retains suspend watermark without false coverage' : 'real metered Codex native turn uses sealed temporary HOME, measured namespace and one durable request at the TLS fixture',
+for (const admitted of [false,true,'artifact','answer','file','skill-file','scope-file','code-file','code-commentary','empty']) test(admitted==='code-commentary'?'real code-mode commentary history preserves complete measured cost':['code-file','code-commentary'].includes(admitted)?'real code-mode multi-round file delivery preserves complete measured cost':admitted==='scope-file'?'real complete multi-skill scope measures the exact launched configuration and all model usage':admitted==='skill-file'?'real installed local skill file delivery measures the same generic configuration as registration':['file','skill-file','scope-file','code-file','code-commentary'].includes(admitted)?'real text file delivery binds completed local shell history to complete model cost samples':admitted==='answer'?'prepared LOCAL_ANSWER group matches the metered structured answer actually delivered':admitted==='empty'?'real engine missing empty thread stays unresolved without another source, turn or model call':admitted==='artifact'?'real metered native execution ties its second request to the successful result proposal':admitted ? 'admitted V2 profile measures the CLI, persists before the real provider request and retains suspend watermark without false coverage' : 'real metered Codex native turn uses sealed temporary HOME, measured namespace and one durable request at the TLS fixture',
   {skip:process.env.CYF_NATIVE_EXECUTION_ISOLATION_PROBE !== '1',timeout:60000}, async t=>{
   const model=['code-file','code-commentary'].includes(admitted)?'gpt-6-luna':'gpt-5.4'
   const {capture,read,store}=await openRoot(t,{engineVersion:'codex-cli-0.167.0',adapterVersion:'RESPONSES_TEXT_TOKENS_V1',coveragePolicyVersion:'TEXT_MODEL_ONLY_V1'},admitted), root=await mkdtemp(join(tmpdir(),'mrt-'));t.after(()=>rm(root,{recursive:true,force:true}))
