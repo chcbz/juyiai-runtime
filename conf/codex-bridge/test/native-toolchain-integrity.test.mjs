@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, linkSync, unlinkSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { measureMinimalNativeExecutionToolchain, validateNativeExecutionToolchain, validateNativeExecutionToolchainAsync } from '../native-execution-profile.mjs'
@@ -39,4 +39,19 @@ test('ancestor permission changes invalidate reused integrity; same-byte replace
   chmodSync(f.directory, 0o755)
   writeFileSync(f.path, 'good')
   assert.notEqual(validateNativeExecutionToolchain(verified), verified)
+})
+
+// state rows: path,dev,ino,size,mtimeNs,ctimeNs,mode,uid,gid.
+test('full verification renews the original frozen handle after external hard-link retirement only', async t => {
+  const f = fixture(t), outside = mkdtempSync(resolve(tmpdir(), 'native-link-owner-'))
+  t.after(() => rmSync(outside, {recursive:true,force:true}))
+  const alias = resolve(outside, 'alias'); linkSync(f.path, alias)
+  const original = await validateNativeExecutionToolchainAsync(f.toolchain)
+  unlinkSync(alias)
+  assert.notEqual(validateNativeExecutionToolchain(original), original, 'the changed ctime is not a cache hit')
+  assert.equal(validateNativeExecutionToolchain(original), original, 'only a completed byte and safety recheck refreshes the original')
+  chmodSync(f.path, 0o640)
+  assert.notEqual(validateNativeExecutionToolchain(original), original)
+  assert.notEqual(validateNativeExecutionToolchain(original), original, 'mode drift cannot refresh the old handle')
+  writeFileSync(f.path, 'evil');assert.throws(()=>validateNativeExecutionToolchain(original),/TOOLCHAIN_DRIFT/)
 })

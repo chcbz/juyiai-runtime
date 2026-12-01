@@ -114,6 +114,13 @@ export const validateNativeExecutionToolchain = toolchain => {
   validateToolchainImage(result)
   const after = toolchainState(result)
   if (!before || !sameState(before, after)) fail('NATIVE_EXECUTION_TOOLCHAIN_DRIFT')
+  // Profiles share the original frozen image. A deployment/retirement may unlink
+  // another hard-link name without changing the mounted bytes. Only the full
+  // verifier above (never the quote path) may renew its proof, and only when
+  // the original path, inode, mtime, permissions and ownership remain identical.
+  const previous = verifiedToolchains.get(toolchain)
+  if (previous && previous.length === after.length && previous.every((row, i) =>
+    row.every((value, k) => k === 5 || value === after[i][k]))) verifiedToolchains.set(toolchain, after)
   verifiedToolchains.set(result, after)
   return result
 }
