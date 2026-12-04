@@ -314,6 +314,7 @@ test('real native open masks auto-discovered system skills, supports empty skill
     assert.ok(controlSkills.data[0].skills.some(skill => skill.scope === 'system' && skill.path.includes('/skills/.system/')))
     await control.shutdown({ timeoutMs: 1000 }); control = null
     for (const skills of [[], f.options.skills]) {
+      if (skills.length) runtime.measureBinary = () => assert.fail('warm open should retain verified binary while starting a fresh sandbox')
       const adapter = await open(runtime, f, { skills })
       const view = adapter.nativeExecutionIsolation
       assert.equal(adapter.readback.credentialIsolation.bootstrapCredentialRemoved, true)

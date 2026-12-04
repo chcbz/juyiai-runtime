@@ -96,7 +96,11 @@ export class NativeExecutionProfileRuntime extends IsolatedEngineProfileRuntime 
     try {
       checkActive()
       if (this.profile.typedInspectionProviderNetwork !== 'restricted-proxy') fail('TYPED_INSPECTION_PROVIDER_NETWORK_NOT_CONFIGURED')
-      const schema = await this.measureBinary(this.profile); checkActive()
+      // Reuse only this profile's locally proven, still-current binary. Spawn
+      // independently guards the identity again immediately before launch.
+      const previous = this.nativeBinaryMeasurement
+      const schema = isCurrentAppServerMeasurement(this.profile, previous) ? previous : await this.measureBinary(this.profile)
+      checkActive()
       const egressOptions = { providerBaseUrl: this.profile.typedInspectionProviderBaseUrl, networkConnectTimeoutMs: this.profile.typedInspectionNetworkConnectTimeoutMs, additionalOrigins: layout.binding.networkOrigins }
       if (slot.meteredAdmission) {
         const { store, model, effort } = slot.meteredAdmission
