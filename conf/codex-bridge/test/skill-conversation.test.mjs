@@ -862,3 +862,21 @@ test('reconstructed native lane derives first-turn permission only from server E
     const raw=await f.options.fetchFn(url,opts),env=await raw.json();return response(url,{...env.data,allowedWork:['QUERY_EFFECT','RECOVER_LOCAL_RESULT']})
   }};await partial(new SkillConversationLane(options).poll(),'SKILL_RESULT_UNKNOWN');await partial(new SkillConversationLane(options).poll(),'SKILL_RESULT_UNKNOWN');assert.deepEqual(seen,[true,false]);assert.equal(f.modelCalls(),0)
 })
+
+test('legacy intent: only correlated absence under a newer fence settles; never replays the commit',async t=>{
+  const f=fixture(t), store=new SkillExecutionStore({rootDirectory:f.lane.root,scope:{...scope,apiOrigin:f.lane.origin},command:f.c})
+  const marker={resource:'fixture',data:{op:'create'}}, key=`domain-${skillDigest(marker)}`
+  store.write('attempt',{executionId:f.c.executionId});store.write(key,marker)
+  let version='1',code='DOMAIN_RECEIPT_NOT_FOUND',correlated=false, commits=0
+  const options={...f.options,fetchFn:async(url,opts)=>{
+    if(url.pathname.endsWith('/resume'))return response(url,{phase:'RUNNING',allowedWork:['EXECUTE'],lease:{executionId:f.c.executionId,version,token:'00000000-0000-0000-0000-000000000001',expiresAt:Date.now()+60000}})
+    if(url.pathname.endsWith('/inputs'))return response(url,{schemaVersion:6,executionId:f.c.executionId,leaseVersion:version,snapshotSha256:f.c.snapshotDigest,noReferencedMaterials:true,inputs:[]})
+    if(!url.pathname.includes('/business/'))return f.options.fetchFn(url,opts)
+    if(!url.pathname.endsWith('/receipt'))commits++
+    const id=opts.headers['X-Request-Id'],res=new Response(JSON.stringify({protocolVersion:1,requestId:id,code,msg:'absent',data:null}),{status:404,headers:{'X-Request-Id':correlated?id:'other','Content-Type':'application/json'}});Object.defineProperty(res,'url',{value:url.href});return res
+  }}
+  await partial(new SkillConversationLane(options).poll(),'SKILL_DOMAIN_COMMIT_UNCONFIRMED');assert.equal(store.read(`${key}-fence`),null)
+  correlated=true; await partial(new SkillConversationLane(options).poll(),'SKILL_DOMAIN_AWAITING_FENCE');await partial(new SkillConversationLane(options).poll(),'SKILL_DOMAIN_AWAITING_FENCE')
+  version='2';code='NOT_FOUND';await partial(new SkillConversationLane(options).poll(),'SKILL_DOMAIN_COMMIT_UNCONFIRMED');assert.deepEqual(store.read(key),marker)
+  code='DOMAIN_RECEIPT_NOT_FOUND';assert.equal((await new SkillConversationLane(options).poll()).processed,1);assert.equal(commits,0);assert.deepEqual(store.read(key),{settled:true,outcome:'NOT_COMMITTED',observedVersion:'2'})
+})

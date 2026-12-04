@@ -38,7 +38,7 @@ const resultReceipt = value => {
 // Existing recovery timing, also used for command-local transport/authority/environment
 // failures. Never grant a new execution, rewrite UNKNOWN or expire accepted work.
 const deferredRecoveryCodes = new Set(['SKILL_RESULT_UNKNOWN', 'SKILL_TRANSPORT_UNKNOWN',
-  'SKILL_API_RESPONSE_UNCONFIRMED', 'SKILL_DOMAIN_COMMIT_UNCONFIRMED', 'TYPED_INSPECTION_ENGINE_STATE_BINDING_CONFLICT',
+  'SKILL_API_RESPONSE_UNCONFIRMED', 'SKILL_DOMAIN_COMMIT_UNCONFIRMED', 'SKILL_DOMAIN_AWAITING_FENCE', 'TYPED_INSPECTION_ENGINE_STATE_BINDING_CONFLICT',
   'NATIVE_EXECUTION_ADAPTER_BINDING_CONFLICT', 'NATIVE_EXECUTION_RECOVERY_ENVIRONMENT_CHANGED'])
 const engineTerminalCodes = new Set(['NATIVE_EXECUTION_TURN_FAILED', 'NATIVE_EXECUTION_TURN_INTERRUPTED'])
 const sourceKinds = new Set(['WORKSPACE_VERSION', 'TASK_LINKED_WORKSPACE_VERSION', 'CURRENT_CONVERSATION_ASSET', 'EXECUTION_RESULT', 'FORMAL_ARTIFACT'])
@@ -159,7 +159,7 @@ export class SkillConversationLane extends SkillUsageDelivery {
             const attempt = Math.min((retry?.code === code ? retry.attempt : 0) + 1, 6)
             // 15s -> 30s -> ... -> 5min, with downward jitter; no deadline.
             const delay = Math.floor(Math.min(300000, 15000 * 2 ** (attempt - 1)) * (0.8 + 0.2 * this.random()))
-            this.unknownRetries.set(command.executionId, { code, attempt, nextAt: this.now() + delay })
+            this.unknownRetries.set(command.executionId, { code, attempt, nextAt: code === 'SKILL_DOMAIN_AWAITING_FENCE' ? Math.max(this.now() + delay, error.expiresAt) : this.now() + delay })
           } else this.unknownRetries.delete(command.executionId)
           executionErrors.push({ executionId: command.executionId, code, ...(Number.isInteger(error.status) ? { httpStatus: error.status } : {}) })
         }
@@ -217,7 +217,7 @@ export class SkillConversationLane extends SkillUsageDelivery {
           body.set('metadata',new Blob([JSON.stringify({protocolVersion:1,requestId,data:dataWithProof})],{type:'application/json'}),'metadata.json')
           body.set('file',attachment,'attachment.bin')
         }
-        const result = await this.request(`${path}/business/${resource}/${verb}`, 'POST',body,[200],{requestId,signal,selectedInstallation:store.read('planned-installation')?.installationId})
+        const result = await this.request(`${path}/business/${resource}/${verb}`, 'POST',body,verb === 'receipt' ? [200,404] : [200],{requestId,signal,selectedInstallation:store.read('planned-installation')?.installationId})
         checkLease(); return result
       }
       if (action === 'lookup') return send(action)
@@ -231,7 +231,7 @@ export class SkillConversationLane extends SkillUsageDelivery {
         return value
       }
       if (action === 'receipt' || prior) return settle('receipt')
-      store.write(key,marker); outstanding.set(key,marker)
+      store.write(`${key}-fence`,{version:fence.version}); store.write(key,marker); outstanding.set(key,marker)
       try { return await settle('commit') } catch (error) {
         if ([400,403,404,409,422].includes(error.status)) {
           store.write(key,{settled:true}); outstanding.delete(key); throw error
@@ -240,9 +240,21 @@ export class SkillConversationLane extends SkillUsageDelivery {
       }
     }
     const reconcileDomain = async () => {
-      for (const {resource,data} of outstanding.values()) {
+      for (const [key,{resource,data}] of outstanding) {
         try { await exchangeBusiness(resource,data,executionAbort.signal,'receipt') }
-        catch (error) { fail('SKILL_DOMAIN_COMMIT_UNCONFIRMED',error) }
+        catch (error) {
+          // Only the authorized, request-correlated transactional ABSENCE from the API counts.
+          // Same-generation absence can race an in-flight commit. A newer generation fences it out.
+          if (error.failureClass !== 'http' || error.status !== 404 || error.code !== 'DOMAIN_RECEIPT_NOT_FOUND') fail('SKILL_DOMAIN_COMMIT_UNCONFIRMED',error)
+          checkLease()
+          const name = `${key}-fence`, sent = store.read(name)
+          if (sent && (!nativePositiveLong(sent.version) || BigInt(sent.version) > BigInt(fence.version))) fail('SKILL_STORE_UNSAFE')
+          if (!sent || sent.version === fence.version) {
+            if (!sent) store.write(name,{version:fence.version}) // legacy marker: conservatively observe one fence first
+            throw Object.assign(new Error('SKILL_DOMAIN_AWAITING_FENCE'),{code:'SKILL_DOMAIN_AWAITING_FENCE',expiresAt:expiry})
+          }
+          store.write(key,{settled:true,outcome:'NOT_COMMITTED',observedVersion:fence.version}); outstanding.delete(key)
+        }
       }
     }
     const ctx = {
