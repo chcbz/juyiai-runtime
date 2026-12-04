@@ -183,7 +183,7 @@ os.execv(sys.argv[1],args)
 `
 export const ownedNamespaceCommand = (pid, command, { network = true, pythonBin = '/usr/bin/python3', nsenterBin = '/usr/bin/nsenter' } = {}) => ({
   executable: pythonBin,
-  args: ['-c', namespaceEntry, nsenterBin, String(pid), network ? 'network' : 'user', ...command]
+  args: ['-ISc', namespaceEntry, nsenterBin, String(pid), network ? 'network' : 'user', ...command]
 })
 
 // slirp stays on the host network side, but needs the netns-owning user namespace
@@ -312,35 +312,43 @@ export class RestrictedProviderEgress {
   }
   async attach({ signal = this.lifecycle.signal } = {}) {
     if (!this.server || !this.canaryServer || !this.hostCanary?.reachable) fail('TYPED_INSPECTION_EGRESS_ATTACH_INVALID')
+    const timing = {}; let at = performance.now()
+    const mark = key => { const now = performance.now(); timing[key] = Math.round((now - at) * 100) / 100; at = now }
     cancelled(signal); const owner = await this._assertOwner(); const pid = owner.holder.pid
     // Keep fail-closed policies and the exact allowlist. Explicitly reject denied
     // output so both real negative probes finish without two transport timeouts.
     // This changes no allowed destination and keeps every namespace probe.
     const rules = `table inet cyf_typed_inspection {\n chain input { type filter hook input priority 0; policy drop; ct state established,related accept; iifname "lo" accept; }\n chain output { type filter hook output priority 0; policy drop; ct state established,related accept; oifname "lo" accept; ip daddr 10.0.2.2 tcp dport ${this.port} accept; reject with icmpx type admin-prohibited; }\n}\n`
+    mark('owner')
     const applied = await this._nsenter(pid, [this.nftBin, '-f', '-'], { input: rules, signal })
     if (applied.status !== 0) fail('TYPED_INSPECTION_EGRESS_NFT_FAILED', applied.stderr || 'nft failed')
+    mark('rules-install')
     const listed = await this._nsenter(pid, [this.nftBin, 'list', 'table', 'inet', 'cyf_typed_inspection'], { signal })
     if (listed.status !== 0) fail('TYPED_INSPECTION_EGRESS_NFT_READBACK_FAILED', listed.stderr || 'nft readback failed')
     const ruleReadback = verifyRestrictedNftReadback(listed.stdout, this.port, this.canaryPort)
     // _nsenter readback already checked ownership; no async gap here.
+    mark('rules-readback')
     const slirpCommand = isolatedSlirpCommand(this.slirpBin, pid, { pythonBin: this.pythonBin, nsenterBin: this.nsenterBin })
     this.slirp = this.spawnFn(slirpCommand.executable, slirpCommand.args, { stdio: ['ignore', 'pipe', 'pipe', 'pipe'], env: { PATH: '' } })
     let stderr = ''; this.slirp.stderr?.on('data', chunk => { if (stderr.length < 65536) stderr += chunk.toString('utf8') })
     try { await waitForSlirpReady(this.slirp, signal) } catch (error) { if (error.code === 'TYPED_INSPECTION_EGRESS_SLIRP_FAILED' && stderr.trim()) error.message = stderr.trim(); throw error }
     await this._assertOwner()
+    mark('slirp-ready')
     const routes = readFileSync(`/proc/${pid}/net/route`, 'utf8')
     if (!/\btap0\b/.test(routes)) fail('TYPED_INSPECTION_EGRESS_SLIRP_ROUTE_MISSING')
     const timeoutSeconds = this.networkConnectTimeoutMs / 1000
     const probe = buildRestrictedNetworkProbe({ timeoutSeconds, proxyPort: this.port, canaryPort: this.canaryPort })
-    const tested = await this._nsenter(pid, [this.pythonBin, '-c', probe], { signal })
+    const tested = await this._nsenter(pid, [this.pythonBin, '-ISc', probe], { signal })
     if (tested.status !== 0) fail('TYPED_INSPECTION_EGRESS_CANARY_FAILED', `${tested.stdout || ''}${tested.stderr || ''}`.trim())
+    mark('isolation-probe')
     this.attestation = Object.freeze({ schemaVersion: 1, measured: true, policy: this.policy, hostCanaryReachableControl: true, forbiddenConnectRejected: true, otherHostPortBlocked: true, sandboxCanaryBlocked: true, nftDefaultDropReadback: true, nftRulesDigest: ruleReadback.digest, directInternetProbeBlocked: true, directInternetBlocked: true })
+    this.attachTimingMs = Object.freeze(timing)
     return this.attestation
   }
   async measureAllowedConnect({ signal = this.lifecycle.signal } = {}) {
     const owner = await this._assertOwner(); const provider = new URL(this.policy.providerOrigin); const authority = this.policy.providerAuthority; const timeoutSeconds = this.networkConnectTimeoutMs / 1000
     const probe = `import socket,sys\ns=socket.create_connection(('10.0.2.2',${this.port}),${JSON.stringify(timeoutSeconds)});s.sendall(b'CONNECT ${authority} HTTP/1.1\\r\\nHost: ${authority}\\r\\n\\r\\n');d=s.recv(128);print(d.split(b'\\r\\n',1)[0].decode('ascii','replace'));s.close();sys.exit(0 if b' 200 ' in d else 9)\n`
-    const tested = await this._nsenter(owner.holder.pid, [this.pythonBin, '-c', probe], { signal })
+    const tested = await this._nsenter(owner.holder.pid, [this.pythonBin, '-ISc', probe], { signal })
     if (tested.status !== 0) fail('TYPED_INSPECTION_EGRESS_ALLOWED_CANARY_FAILED', `${tested.stdout || ''}${tested.stderr || ''}`.trim())
     return Object.freeze({ measured: true, providerAuthority: authority, connectEstablished: true, targetHost: provider.hostname, targetPort: Number(provider.port || 443) })
   }
@@ -350,7 +358,7 @@ export class RestrictedProviderEgress {
     const caPath = `/proc/${owner.holder.pid}/root${sandboxPath}`
     if (`sha256:${sha256File(caPath)}` !== expectedDigest) fail('TYPED_INSPECTION_EGRESS_CA_BINDING_INVALID')
     const probe = buildProviderTlsProbe({ timeoutSeconds, proxyPort: this.port, authority, host: provider.hostname, caPath })
-    const tested = await this._nsenter(owner.holder.pid, [this.pythonBin, '-c', probe], { signal })
+    const tested = await this._nsenter(owner.holder.pid, [this.pythonBin, '-ISc', probe], { signal })
     if (tested.status !== 0) fail('TYPED_INSPECTION_EGRESS_TLS_FAILED', `${tested.stdout || ''}${tested.stderr || ''}`.trim())
     let readback; try { readback = JSON.parse(String(tested.stdout || '').trim()) } catch { fail('TYPED_INSPECTION_EGRESS_TLS_READBACK_INVALID') }
     if (!/^TLSv1\.[23]$/.test(readback?.protocol || '') || !/^sha256:[a-f0-9]{64}$/.test(readback?.peerCertificateSha256 || '')) fail('TYPED_INSPECTION_EGRESS_TLS_READBACK_INVALID')

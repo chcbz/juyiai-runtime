@@ -17,7 +17,7 @@ import { canonicalSha256 } from './chat-runtime.mjs'
 
 import { NATIVE_NEUTRAL_MOUNT_TARGETS, NATIVE_PERMISSION_PROFILE, measureProspectiveNativeGroup, nativeCostConfiguration, nativeDispatchGroup, prepareNativeExecutionLayout, validateNativeExecutionToolchain, verifyNativeExecutionConfig, verifyNativeExecutionSkillCatalog } from './native-execution-profile.mjs'
 
-import { IsolatedEngineProfileRuntime, nonblank, fail, sha256, ensurePrivateDirectory, engineStateBinding, stateMarker, emptyMcpCatalog } from './isolated-engine-profile.mjs'
+import { IsolatedEngineProfileRuntime, nonblank, fail, sha256, ensurePrivateDirectory, preparePrivateSiblings, engineStateBinding, stateMarker, emptyMcpCatalog } from './isolated-engine-profile.mjs'
 
 /** Independent native execution owner. Legacy provider field names are accepted
  * as operator-config compatibility, never as a dependency on carrier readiness. */
@@ -144,13 +144,15 @@ export class NativeExecutionProfileRuntime extends IsolatedEngineProfileRuntime 
       phase('request-state-and-skill-view')
       engineState = this._prepareRequestState(binding, { requireExistingState, nativeExecution: true, nativeBinding: slot.meteredCapture ? { ...layout.binding, captureId:slot.meteredCapture.captureId } : layout.binding, meteredEgress: egress })
       slot.engineState = engineState
-      const skillConfigurationDirectory = ensurePrivateDirectory(resolve(engineState.directory, 'skill-config'))
+      preparePrivateSiblings(engineState.directory, ['skill-config', 'neutral', 'skill-view'])
+      const skillConfigurationDirectory = resolve(engineState.directory, 'skill-config')
       for (const item of layout.skillConfiguration) stateMarker(skillConfigurationDirectory, item.configuration, `${item.skillKey}.json`)
-      const neutralDirectory = ensurePrivateDirectory(resolve(engineState.directory, 'neutral'))
-      const skillsDirectory = ensurePrivateDirectory(resolve(engineState.directory, 'skill-view'))
+      const neutralDirectory = resolve(engineState.directory, 'neutral')
+      const skillsDirectory = resolve(engineState.directory, 'skill-view')
       if (readdirSync(neutralDirectory).some(name => !NATIVE_NEUTRAL_MOUNT_TARGETS.includes(name)) || readdirSync(skillsDirectory).some(key => key !== '.system' && !layout.skills.some(skill => skill.skillKey === key))) fail('NATIVE_EXECUTION_DISCOVERY_ROOT_UNSAFE')
+      preparePrivateSiblings(neutralDirectory, NATIVE_NEUTRAL_MOUNT_TARGETS)
       for (const name of NATIVE_NEUTRAL_MOUNT_TARGETS) {
-        const target = ensurePrivateDirectory(resolve(neutralDirectory, name))
+        const target = resolve(neutralDirectory, name)
         if (readdirSync(target).length) fail('NATIVE_EXECUTION_DISCOVERY_ROOT_UNSAFE')
       }
       const systemMask = ensurePrivateDirectory(resolve(skillsDirectory, '.system'))
@@ -226,7 +228,7 @@ export class NativeExecutionProfileRuntime extends IsolatedEngineProfileRuntime 
       phase('done')
       try { console.info(JSON.stringify({ event: 'native-execution-prepare-timing', atMs: Date.now(),
         profileKey: createHash('sha256').update(this.profile.profileId || '').digest('hex'),
-        requestKey: binding.requestKey, ready, timings })) } catch {}
+        requestKey: binding.requestKey, ready, timings, attachTimingMs: egress?.attachTimingMs })) } catch {}
     }
   }
   nativeExecutionDeclaration() { return this.disposed ? null : this.nativeExecutionReadback || null }

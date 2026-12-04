@@ -31,6 +31,20 @@ const ensurePrivateDirectory = path => {
   if (lexical.isSymbolicLink() || !lexical.isDirectory() || (uid !== null && lexical.uid !== uid) || Number(lexical.mode & 0o777n) !== 0o700 || realpathSync(absolute) !== absolute) fail('TYPED_INSPECTION_PROFILE_DIRECTORY_UNSAFE')
   return absolute
 }
+// Prepare sibling mount directories as a unit. No process may be launched until
+// the single parent durability barrier succeeds, including when retrying a
+// partially populated directory after a failed attempt.
+export const preparePrivateSiblings = (parent, names) => {
+  ensurePrivateDirectory(parent)
+  for (const name of names) {
+    if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\0')) fail('TYPED_INSPECTION_PROFILE_DIRECTORY_UNSAFE')
+    const target = resolve(parent, name)
+    try { mkdirSync(target, { mode: 0o700 }) } catch (error) { if (error.code !== 'EEXIST') throw error }
+    const st = lstatSync(target)
+    if (!st.isDirectory() || st.uid !== process.getuid() || (st.mode & 0o777) !== 0o700 || realpathSync(target) !== target) fail('TYPED_INSPECTION_PROFILE_DIRECTORY_UNSAFE')
+  }
+  fsyncDirectory(parent)
+}
 const trustedPublicCaSource = profile => {
   const configured = profile.typedInspectionCaBundlePath
   const candidates = configured ? [configured] : DEFAULT_CA_BUNDLES

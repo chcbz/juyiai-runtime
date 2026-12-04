@@ -132,6 +132,7 @@ test('root and holder startticks plus both executable identities are revalidated
 test('namespace commands use the netns owning user, not the sandbox descendant user', () => {
   const command = ownedNamespaceCommand(201, ['/usr/sbin/nft', 'list', 'ruleset'])
   assert.equal(command.executable, '/usr/bin/python3')
+  assert.equal(command.args[0], '-ISc')
   assert.deepEqual(command.args.slice(2), ['/usr/bin/nsenter', '201', 'network', '/usr/sbin/nft', 'list', 'ruleset'])
   assert.match(command.args[1], /fcntl.ioctl\(net,0xb701\)/)
   assert.match(command.args[1], /--preserve-credentials/)
@@ -141,6 +142,7 @@ test('namespace commands use the netns owning user, not the sandbox descendant u
 test('slirp enters only the owning user before recursive private mount isolation', () => {
   const command = isolatedSlirpCommand('/usr/bin/slirp4netns', 201)
   assert.equal(command.executable, '/usr/bin/python3')
+  assert.equal(command.args[0], '-ISc')
   assert.deepEqual(command.args.slice(2), ['/usr/bin/nsenter', '201', 'user',
     '/usr/bin/unshare', '--mount', '--propagation', 'private', '--', '/usr/bin/slirp4netns',
     '--configure', '--mtu=65520', '--disable-dns', '--enable-sandbox',
