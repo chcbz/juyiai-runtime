@@ -79,6 +79,7 @@ for (const kind of ['TASK', 'PRIVATE']) for (const op of ['generate', 'edit']) t
     assert.equal(url, `https://gateway.example/v1/images/${op === 'edit' ? 'edits' : 'generations'}`)
     const body = JSON.parse(request.body)
     assert.equal(body.model, 'image-model')
+    assert.equal(body.quality, op === 'generate' ? 'medium' : undefined)
     assert.equal(body.images?.length ?? 0, inputs.length)
     if (body.images) assert.equal(body.images[0].image_url, `data:image/png;base64,${png.toString('base64')}`)
     const response = new Response(JSON.stringify({ data: [{ b64_json: png.toString('base64') }] }), { headers: { 'Content-Type': 'application/json' } })
@@ -97,9 +98,10 @@ for (const kind of ['TASK', 'PRIVATE']) for (const op of ['generate', 'edit']) t
       assert.deepEqual(input.filter(item => item.type === 'localImage'), op === 'edit' ? [{type:'localImage', path:'/inputs/image1'}] : [])
       const turn = { threadId: 'thread', turnId: 'turn' }
       onAccepted(turn)
-      const ctx = { ...turn, executionId: 'exec', tool, callId: 'paid', arguments: { prompt: 'fixture', ...(op === 'edit' ? { inputRefs: ['image1'] } : {}) } }
+      const ctx = { ...turn, executionId: 'exec', tool, callId: 'paid', arguments: { prompt: 'fixture', ...(op === 'edit' ? { inputRefs: ['image1'] } : {quality:'medium'}) } }
       await assert.rejects(callTool({ ...ctx, turnId: 'wrong' }), { code: 'NATIVE_TOOL_BINDING_INVALID' })
       await assert.rejects(callTool({ ...ctx, arguments: { ...ctx.arguments, apiKey: 'not authorized' } }), { code: 'NATIVE_TOOL_ARGUMENTS_INVALID' })
+      await assert.rejects(callTool({ ...ctx, arguments: { ...ctx.arguments, quality: op === 'edit' ? 'medium' : 'unsupported' } }), { code: 'NATIVE_TOOL_ARGUMENTS_INVALID' })
       if (op === 'edit') await assert.rejects(callTool({ ...ctx, arguments: { ...ctx.arguments, inputRefs: ['foreign'] } }), { code: 'SKILL_INPUT_SNAPSHOT_INVALID' })
       assert.equal(posted, 0)
       assert.equal(options.nativeExecution.localArtifactCall('paid'),undefined)

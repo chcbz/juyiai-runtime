@@ -77,8 +77,9 @@ export function nativeImageToolDefinition(operation) {
   if (!['generate','edit'].includes(operation)) fail('NATIVE_IMAGE_CONFIG_INVALID')
   const edit = operation === 'edit'
   return { type: 'function', name: edit ? 'native_image_edit' : 'native_image_generate',
-    description: `${edit ? 'Edit approved image inputRefs' : 'Generate one image'} through the Agent image model. This may be a paid operation. Call only for the authorized user request, at most once. The response includes a read-only file path and an already staged artifactRef. Select the reference only if the original meets the request; otherwise use the tools and authorized skills available for the task.`,
+    description: `${edit ? 'Edit approved image inputRefs' : 'Generate one image'} through the Agent image model. This host tool itself implements the authorized generation or edit; do not search for an equivalent executable. This may be a paid operation. Call only for the authorized user request, at most once. The response includes a read-only file path and an already staged artifactRef. Select the reference only if the original meets the request; otherwise use the tools and authorized skills available for the task.`,
     inputSchema: { type: 'object', properties: { prompt: { type: 'string' },
+      ...(!edit ? { quality: { type: 'string', enum: ['low', 'medium', 'high'], description: 'Optional provider rendering quality. Set only when the user or published tool explicitly specifies a quality level; otherwise omit.' } } : {}),
       ...(edit ? { inputRefs: { type: 'array', minItems: 1, maxItems: 4, uniqueItems: true, items: { type: 'string' } } } : {}) },
     required: ['prompt', ...(edit ? ['inputRefs'] : [])], additionalProperties: false } }
 }
@@ -92,7 +93,8 @@ export function nativeImageToolPolicy({ operation, settings, chatProvider, confi
     session.requireBoundTurn(ctx)
     if (store.read('result') || store.read('native-terminal') || store.read('native-selection')) fail('NATIVE_RESULT_ALREADY_FROZEN')
     const args = ctx.arguments
-    if (!args || Object.keys(args).sort().join(',') !== (edit ? 'inputRefs,prompt' : 'prompt')) fail('NATIVE_TOOL_ARGUMENTS_INVALID', true)
+    const keys = args && Object.keys(args).sort().join(',')
+    if (!(edit ? keys === 'inputRefs,prompt' : keys === 'prompt' || (keys === 'prompt,quality' && ['low','medium','high'].includes(args.quality)))) fail('NATIVE_TOOL_ARGUMENTS_INVALID', true)
     const active = () => {
       checkActive()
       if (store.read('native-selection') || store.read('native-terminal')) fail('NATIVE_RESULT_ALREADY_FROZEN')
@@ -100,7 +102,7 @@ export function nativeImageToolPolicy({ operation, settings, chatProvider, confi
     try {
       const invoke = prepareNativeImageInvocation({ operation, model: settings.model, pricing: settings, childRouteSha256: nativeImageRouteDigest(operation, settings, chatProvider), subjectHome,
         chatProvider, configReadback: configReadback(), fetchFn, inputRefs: args.inputRefs, checkActive: active, store })
-      const bytes = await invoke({ prompt: args.prompt, signal })
+      const bytes = await invoke({ prompt: args.prompt, quality: args.quality, signal })
       return await session.stageHostImage(ctx, bytes)
     } catch (error) {
       if (['NATIVE_IMAGE_INPUT_INVALID', 'SKILL_INPUT_SNAPSHOT_INVALID', 'NATIVE_IMAGE_PROMPT_INVALID', 'NATIVE_IMAGE_ALREADY_STARTED'].includes(error.code)) fail(error.code, true)

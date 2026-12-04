@@ -59,8 +59,9 @@ export function prepareNativeImageCall({ operation, model, subjectHome, chatProv
     return { image_url: `data:${input.contentMimeType};base64,${input.bytes.toString('base64')}` }
   })
   let dispatching = false
-  return async ({ prompt, signal } = {}) => {
+  return async ({ prompt, quality, signal } = {}) => {
     if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > 32 * 1024) fail('NATIVE_IMAGE_PROMPT_INVALID')
+    if (quality !== undefined && (operation !== 'generate' || !['low','medium','high'].includes(quality))) fail('NATIVE_IMAGE_QUALITY_INVALID')
     if (dispatching) fail('NATIVE_IMAGE_ALREADY_STARTED')
     if (signal?.aborted) fail('NATIVE_IMAGE_CANCELLED')
     if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') fail('NATIVE_IMAGE_CONFIG_INVALID')
@@ -73,7 +74,7 @@ export function prepareNativeImageCall({ operation, model, subjectHome, chatProv
       response = await fetchFn(href, {
         method: 'POST', redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(300_000), ...(signal ? [signal] : [])]),
         headers: { Authorization: `Bearer ${key}`, Accept: 'application/json', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model, prompt, ...(images.length ? { images } : {}), n: 1, output_format: 'png' })
+        body: JSON.stringify({ model, prompt, ...(quality !== undefined ? { quality } : {}), ...(images.length ? { images } : {}), n: 1, output_format: 'png' })
       })
     } catch { fail('NATIVE_IMAGE_OUTCOME_UNKNOWN') }
     const endpoint = new URL(href)

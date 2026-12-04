@@ -26,7 +26,7 @@ export function prepareNativeImageInvocation({ store, checkActive, inputRefs = [
       || (operation === 'edit') !== Boolean(inputRefs.length)) fail('NATIVE_IMAGE_INPUT_INVALID')
   const refs = [...inputRefs]
   const rate = { channel: label(pricing.channel), tier: label(pricing.tier), priceVersion: label(pricing.priceVersion) }
-  return async ({ prompt, signal } = {}) => {
+  return async ({ prompt, quality, signal } = {}) => {
     checkActive()
     if (signal?.aborted) fail('NATIVE_IMAGE_CANCELLED')
     let left = NATIVE_IMAGE_MAX_INPUT_BYTES
@@ -69,7 +69,7 @@ export function prepareNativeImageInvocation({ store, checkActive, inputRefs = [
       }
     })
     try {
-      const bytes = await call({ prompt, signal })
+      const bytes = await call({ prompt, quality, signal })
       checkActive()
       return bytes
     } catch (error) {
