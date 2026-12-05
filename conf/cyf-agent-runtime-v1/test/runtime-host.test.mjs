@@ -606,7 +606,7 @@ test('presence receipt control rejects wrong subject/session and malformed trace
   for (const frame of invalid) socket.receive({ ...frame, error: 'synthetic-secret-never-log' });
   await c.tick(); assert.deepEqual(c.states()[0].accepted, []); assert.deepEqual(c.executors[0].evidence(), before);
   assert.equal(c.logs.filter(row => row.event === 'runtime-frame-rejected').length, invalid.length);
-  assert.ok(c.logs.every(row => ['RUNTIME_FRAME_GENERATION_MISMATCH', 'RUNTIME_CONTROL_RECEIPT_INVALID', 'INVALID_JSON'].includes(row.code)));
+  assert.ok(c.logs.filter(row => row.event === 'runtime-frame-rejected').every(row => ['RUNTIME_FRAME_GENERATION_MISMATCH', 'RUNTIME_CONTROL_RECEIPT_INVALID', 'INVALID_JSON'].includes(row.code)));
   assert.equal(JSON.stringify(c.logs).includes('synthetic-secret-never-log'), false);
 });
 

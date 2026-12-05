@@ -6276,11 +6276,16 @@ export const runtimeInstallationProfile = (agent, apiOrigin) => {
 // Deployment-time only: never acquire production inbox/session ownership or use request roots.
 export async function certifyAgentNativeRelease(agent, apiOrigin, scratch) {
   const p = {...normalizeProfile(runtimeInstallationProfile(agent, apiOrigin), {}, 0, {isolated:true}), runtimeSubjectKey:agent.subjectKey, runtimeIdentity:agent.manifest}
-  const runtime = new NativeExecutionProfileRuntime({profile:p, materializerRoot:resolve(scratch,'inputs'), stateRoot:resolve(scratch,'state'), bwrapBin:p.typedInspectionBwrapBin})
-  let declaration
-  try { declaration=await certifyNativeRelease(runtime) } finally { await runtime.dispose() }
-  for (const [kind,Class,profile] of [['discussion',TextDiscussionProfileRuntime,nativeExecutionProfile(p)],['materials',TypedInspectionProfileRuntime,p]]) {
-    if(kind==='materials' && !(p.inputCarriers && p.typedInspectionRootDir) || kind==='discussion' && !(profile.typedInspectionProviderId && profile.typedInspectionProviderNetwork==='restricted-proxy')) continue
+  const provider = nativeExecutionProfile(p)
+  const restricted = Boolean(provider.typedInspectionProviderId && provider.typedInspectionProviderBaseUrl && provider.typedInspectionProviderNetwork === 'restricted-proxy')
+  let declaration = null
+  if (restricted && p.workspaceFileApiOrigin && p.workspaceFileRootDir) {
+    const runtime = new NativeExecutionProfileRuntime({profile:p, materializerRoot:resolve(scratch,'inputs'), stateRoot:resolve(scratch,'state'), bwrapBin:p.typedInspectionBwrapBin})
+    try { declaration = await certifyNativeRelease(runtime) } finally { await runtime.dispose() }
+  }
+  for (const [kind,Class,profile] of [['discussion',TextDiscussionProfileRuntime,provider],['materials',TypedInspectionProfileRuntime,p]]) {
+    if (kind === 'materials' && !(p.inputCarriers && p.workspaceFileApiOrigin && p.typedInspectionRootDir)) continue
+    if (kind === 'discussion' && !(restricted && p.chatEngine === 'app-server' && p.workspaceFileRootDir)) continue
     const r=new Class({profile,materializerRoot:resolve(scratch,kind+'-input'),stateRoot:resolve(scratch,kind+'-state'),bwrapBin:p.typedInspectionBwrapBin})
     try { await certifyTypedRelease(r,kind) } finally { await r.dispose() }
   }

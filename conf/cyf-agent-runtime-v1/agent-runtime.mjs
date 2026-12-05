@@ -95,32 +95,34 @@ export async function runUnifiedRuntime({ config, apiOrigin, instanceId = random
   return host.snapshot();
 }
 
+async function certifyNativeReleaseCommand(config, options, env) {
+  // Fixed artifact / explicit subject only. No service, session, enrollment or order.
+  const origin = options['api-base-url'] || env.CYF_RUNTIME_V1_API_BASE_URL;
+  if (!origin || !options.subject) throw failure('RUNTIME_EXACT_SUBJECT_REQUIRED');
+  const {receiptInspectionAgent, HostingControl} = await import('./lib/hosting-control.mjs');
+  let agent = await receiptInspectionAgent(config, options.subject);
+  if (!config.agents.some(row => row.subjectKey === options.subject)) {
+    const journal = await readPrivateJson(resolve(config.hostingControl.managedRoot, 'hosting-journal.json'));
+    const control = new HostingControl({host:{config},config:config.hostingControl,apiOrigin:origin});
+    const materialized = control.subjectAgent(journal.subjects[options.subject]);
+    if (materialized.manifest.manifestSha256 !== agent.manifest.manifestSha256 || materialized.subjectKey !== agent.subjectKey) throw failure('RUNTIME_SUBJECT_CHANGED');
+    agent = materialized;
+  }
+  const {mkdtemp,rm} = await import('node:fs/promises');
+  const {fileURLToPath} = await import('node:url');
+  const scratch = await mkdtemp(fileURLToPath(new URL('../.native-release-test-', import.meta.url)));
+  try {
+    const {certifyAgentNativeRelease} = await import('../codex-bridge/agent-client.mjs');
+    const declaration = await certifyAgentNativeRelease(agent, new URL(origin).origin, scratch);
+    process.stdout.write(JSON.stringify({subjectKey:agent.subjectKey, declaration})+'\n');
+    return 0;
+  } finally { await rm(scratch,{recursive:true,force:true}); }
+}
+
 export async function main(argv = process.argv.slice(2), env = process.env) {
   const { command, options } = parseArgs(argv);
   const config = await readRuntimeHostConfig(resolve(options.config));
-  if (command === 'certify-native-release') {
-    // Fixed artifact / explicit subject only. No service, session, enrollment or order.
-    const origin = options['api-base-url'] || env.CYF_RUNTIME_V1_API_BASE_URL;
-    if (!origin || !options.subject) throw failure('RUNTIME_EXACT_SUBJECT_REQUIRED');
-    const {receiptInspectionAgent, HostingControl} = await import('./lib/hosting-control.mjs');
-    let agent = await receiptInspectionAgent(config, options.subject);
-    if (!config.agents.some(row => row.subjectKey === options.subject)) {
-      const journal = await readPrivateJson(resolve(config.hostingControl.managedRoot, 'hosting-journal.json'));
-      const control = new HostingControl({host:{config},config:config.hostingControl,apiOrigin:origin});
-      const materialized = control.subjectAgent(journal.subjects[options.subject]);
-      if (materialized.manifest.manifestSha256 !== agent.manifest.manifestSha256 || materialized.subjectKey !== agent.subjectKey) throw failure('RUNTIME_SUBJECT_CHANGED');
-      agent = materialized;
-    }
-    const {mkdtemp,rm} = await import('node:fs/promises');
-    const {fileURLToPath} = await import('node:url');
-    const scratch = await mkdtemp(fileURLToPath(new URL('../.native-release-test-', import.meta.url)));
-    try {
-      const {certifyAgentNativeRelease} = await import('../codex-bridge/agent-client.mjs');
-      const declaration = await certifyAgentNativeRelease(agent, new URL(origin).origin, scratch);
-      process.stdout.write(JSON.stringify({subjectKey:agent.subjectKey, declaration})+'\n');
-      return 0;
-    } finally { await rm(scratch,{recursive:true,force:true}); }
-  }
+  if (command === 'certify-native-release') return certifyNativeReleaseCommand(config, options, env);
   if (command === 'inspect-discussion-receipts') {
     if (Object.keys(options).some(k=>!['subject','config','expected-sources'].includes(k))) throw failure('RUNTIME_EXACT_SUBJECT_REQUIRED');
     const {receiptInspectionAgent}=await import('./lib/hosting-control.mjs');
