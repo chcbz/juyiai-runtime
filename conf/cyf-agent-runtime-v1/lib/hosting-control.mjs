@@ -493,8 +493,11 @@ export class HostingControl {
         // observer calls, ordinary boots and resumed orders never execute it.
         if (this.certifyInstallation && request.operationKind === 'INITIAL') {
           const agent = this.subjectAgent(currentSubject);
-          if (currentSubject.staticProfileId === undefined) {
-            for (const path of [resolve(this.config.managedRoot,subjectKey),agent.profile.codexHome,agent.profile.codexWorkdir]) await ensurePrivateDirectory(path);
+          // Use the existing ownership/materialization transaction. Creating an
+          // unclaimed root here would leave no subject.json on ensure retry.
+          if (!currentSubject.readmission) await this.materialize(currentSubject);
+          else if (currentSubject.staticProfileId === undefined) {
+            await requireOwnedPrivateRoot(agent.profile.codexHome);
             await this.materializeConfig(agent,currentSubject.template);
           }
           await this.certifyInstallation(agent,this.apiOrigin);
