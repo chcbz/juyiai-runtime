@@ -1,5 +1,5 @@
 import { openBusinessSocket, BUSINESS_API_SOCKET } from './execution-business-api.mjs'
-import { isCurrentAppServerMeasurement } from './app-server-adapter.mjs'
+import { isCurrentAppServerMeasurement, LOCAL_COMMAND_PROBE } from './app-server-adapter.mjs'
 import { startMeteredRoot, resumeStoppedMeteredRoot } from './metered-request-capture.mjs'
 import { meteredProviderNamespace } from './metered-cost-route.mjs'
 import { skillDigest, skillId, NATIVE_SKILL_SCRIPT_POLICY } from './skill-executor.mjs'
@@ -272,7 +272,7 @@ export class NativeExecutionProfileRuntime extends IsolatedEngineProfileRuntime 
       const scratchDirectory = ensurePrivateDirectory(resolve(directory, 'scratch'))
       const draftsDirectory = ensurePrivateDirectory(resolve(directory, 'drafts'))
       writeFileSync(resolve(inputs, 'probe.txt'), 'native-declaration-probe', { mode: 0o600 })
-      const nativeExecution = { executionId: id, tools: [], checkActive: () => { if (this.disposed) fail('TYPED_INSPECTION_PROFILE_DISPOSED') },
+      const nativeExecution = { [LOCAL_COMMAND_PROBE]: true, executionId: id, tools: [], checkActive: () => { if (this.disposed) fail('TYPED_INSPECTION_PROFILE_DISPOSED') },
         callTool: async () => { fail('NATIVE_EXECUTION_TOOL_UNAVAILABLE') } }
       phase('engine-open')
       const adapter = await this.openNativeExecutionAdapter(inputs, id, binding, { scratchDirectory, draftsDirectory, skills: [], nativeExecution })
@@ -359,7 +359,7 @@ export class NativeExecutionProfileRuntime extends IsolatedEngineProfileRuntime 
         if (resource !== 'probe' || verb !== 'lookup' || Object.keys(data).length || served) fail('NATIVE_DOMAIN_PROBE_INVALID')
         served = true; return { challenge }
       })
-      const nativeExecution = { executionId: id, tools: [], businessSocket: socket.socket, networkAccess: false,
+      const nativeExecution = { [LOCAL_COMMAND_PROBE]: true, executionId: id, tools: [], businessSocket: socket.socket, networkAccess: false,
         checkActive: () => { if (this.disposed) fail('TYPED_INSPECTION_PROFILE_DISPOSED') }, callTool: async () => { fail('NATIVE_EXECUTION_TOOL_UNAVAILABLE') } }
       opened = true
       const adapter = await this.openNativeExecutionAdapter(inputs, id, binding, { scratchDirectory, draftsDirectory,
@@ -427,7 +427,7 @@ console.log('script-ok')
     const authority = `127.0.0.1:${server.address().port}`
     const skills = [{ skillKey: 'probe-skill', packageRoot, packageTreeDigest: skillPackageTreeDigest(packageRoot) }]
     const skillConfiguration = [{ skillKey: 'probe-skill', configuration: { marker: 'synthetic-config', authority, timeoutMs: runtime.profile.typedInspectionNetworkConnectTimeoutMs }, networkOrigins: [`https://${authority}`] }]
-    const nativeExecution = { executionId: id, tools: [], networkAccess: true,
+    const nativeExecution = { [LOCAL_COMMAND_PROBE]: true, executionId: id, tools: [], networkAccess: true,
       checkActive: () => { if (runtime.disposed) fail('TYPED_INSPECTION_PROFILE_DISPOSED') }, callTool: async () => { fail('NATIVE_EXECUTION_TOOL_UNAVAILABLE') } }
     stage = 'engine-open'
     const adapter = await runtime.openNativeExecutionAdapter(inputs, id, binding, { scratchDirectory, draftsDirectory, skills, skillConfiguration, nativeExecution })

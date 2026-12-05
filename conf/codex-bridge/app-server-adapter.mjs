@@ -422,6 +422,9 @@ const runBinaryIntegrity = (operation, profile, measurement = null, environment 
 })
 export const measureCodexAppServerBinaryAsync = (profile, { environment } = {}) => runBinaryIntegrity('measure', profile, null, environment)
 
+// Process-local only: a serialized request cannot select declaration-probe semantics.
+export const LOCAL_COMMAND_PROBE = Symbol('local-command-probe')
+
 export class AppServerAdapter extends EventEmitter {
   static async spawnAsync(profile, options = {}) {
     let measurement = options.schemaMeasurement
@@ -482,6 +485,7 @@ export class AppServerAdapter extends EventEmitter {
   }
   request(method, params = {}, timeoutMs = this.requestTimeoutMs) {
     if (this.closed) return Promise.reject(new Error('APP_SERVER_CLOSED'))
+    if (this.nativeExecution?.[LOCAL_COMMAND_PROBE] && /^(?:thread|turn)\//.test(method)) return Promise.reject(new Error('LOCAL_COMMAND_PROBE_HAS_NO_MODEL_TURN'))
     const requestId = this.nextId++
     return new Promise((resolve, reject) => {
       // Explicit null is for owned local readiness commands: wait for their result
@@ -515,7 +519,8 @@ export class AppServerAdapter extends EventEmitter {
         assertFileAuthConfig(this.readback.config, fileAuth)
       }
       this.readback.account = await measured('account/read', () => this.request('account/read', { refreshToken: false }))
-      this.readback.models = await measured('model/list', () => this.request('model/list', {}))
+      // A disposable command-only probe measures shell/files/network, not model availability.
+      if (!this.nativeExecution?.[LOCAL_COMMAND_PROBE]) this.readback.models = await measured('model/list', () => this.request('model/list', {}))
       if (fileAuth === undefined) this.readback.config = await measured('config/read', () => this.request('config/read', {}))
       this.readback.tools = await measured('mcpServerStatus/list', () => this.request('mcpServerStatus/list', { detail: 'toolsAndAuthOnly' })).catch(error => ({ unavailable: true, reason: error.code || error.message }))
       return this.readback

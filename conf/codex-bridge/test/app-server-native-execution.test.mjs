@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
-import { AppServerAdapter } from '../app-server-adapter.mjs'
+import { AppServerAdapter, LOCAL_COMMAND_PROBE } from '../app-server-adapter.mjs'
 
 const tool = { type: 'function', name: 'artifact_stage', description: 'Snapshot a draft', inputSchema: { type: 'object' } }
 function fixture(nativeExecution = null, conversationTools = null) {
@@ -267,4 +267,21 @@ test('instruction-only conversation starts with an empty tool catalog and keeps 
     assert.equal((await running).finishReason, 'completed')
     assert.deepEqual(f.sent.find(x => x.method === 'turn/start').params.sandboxPolicy, { type: 'readOnly', networkAccess: false })
   } finally { f.adapter.close() }
+})
+
+test('only command-only local probes omit model discovery; they cannot start or resume model work', async () => {
+  for (const local of [true, false]) {
+    // The same string from a wire DTO is not the process-local symbol.
+    const f = fixture({ ...execution(), 'local-command-probe': true, ...(local ? { [LOCAL_COMMAND_PROBE]: true } : {}) })
+    try {
+      const rb = await f.adapter.initialize()
+      assert.deepEqual(f.sent.map(x => x.method), ['initialize', 'initialized', 'account/read', ...(local ? [] : ['model/list']), 'config/read', 'mcpServerStatus/list'])
+      assert.equal(rb.models === null, local)
+      if (local) {
+        for (const m of ['thread/start', 'thread/resume', 'turn/start']) await assert.rejects(f.adapter.request(m), /LOCAL_COMMAND_PROBE_HAS_NO_MODEL_TURN/)
+        assert.equal(f.sent.length, 5)
+        await f.adapter.request('command/exec', {})
+      }
+    } finally { f.adapter.close() }
+  }
 })
