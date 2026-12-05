@@ -300,25 +300,28 @@ export class NativeExecutionProfileRuntime extends IsolatedEngineProfileRuntime 
           if (!documentReady) this.nativeDocumentMeasurementFailure = { stage: 'document-probe', code: 'NATIVE_DOCUMENT_PROBE_FAILED' }
         } catch { this.nativeDocumentMeasurementFailure = { stage: 'document-probe', code: 'NATIVE_DOCUMENT_PROBE_FAILED' } }
       }
-      phase('browser-probe')
       const browserProbe = this.nativeToolchain.files.find(file => file.sandboxPath === BROWSER_PROBE)
+      const checkPdf = documentReady && this.nativeToolchain.files.some(file => file.sandboxPath === PDF_PROBE)
+      phase(checkPdf && browserProbe ? 'browser-and-pdf-probe' : 'browser-probe')
       if (browserProbe) {
         this.nativeBrowserMeasurementFailure = null
         try {
-          const probe = await adapter.request('command/exec', { command: ['/usr/bin/node', BROWSER_PROBE], cwd: '/execution', disableTimeout: true, permissionProfile: NATIVE_PERMISSION_PROFILE }, null)
-          browserReady = probe.exitCode === 0 && probe.stdout.trim() === 'native-browser-ready'
+          const probe = await adapter.request('command/exec', { command: ['/usr/bin/node', BROWSER_PROBE, ...(checkPdf ? ['--with-pdf'] : [])], cwd: '/execution', disableTimeout: true, permissionProfile: NATIVE_PERMISSION_PROFILE }, null)
+          const output = probe.stdout.trim()
+          pdfReady = checkPdf && probe.exitCode === 0 && output === 'native-browser-ready\nnative-pdf-ready'
+          browserReady = pdfReady || (probe.exitCode === 0 && (output === 'native-browser-ready' || (checkPdf && output === 'native-browser-ready\nnative-pdf-unavailable')))
+          // Older pinned toolchain images ignore --with-pdf. Preserve their real PDF probe.
+          if (browserReady && checkPdf && output === 'native-browser-ready') {
+            phase('pdf-probe')
+            try {
+              const pdf = await adapter.request('command/exec', { command: ['/usr/bin/node', PDF_PROBE], cwd: '/execution', disableTimeout: true, permissionProfile: NATIVE_PERMISSION_PROFILE }, null)
+              pdfReady = pdf.exitCode === 0 && pdf.stdout.trim() === 'native-pdf-ready'
+            } catch { pdfReady = false }
+          }
           if (!browserReady) this.nativeBrowserMeasurementFailure = { stage: 'browser-probe', code: 'NATIVE_BROWSER_PROBE_FAILED' }
         } catch { this.nativeBrowserMeasurementFailure = { stage: 'browser-probe', code: 'NATIVE_BROWSER_PROBE_FAILED' } }
       }
-      phase('pdf-probe')
-      if (documentReady && browserReady && this.nativeToolchain.files.some(file => file.sandboxPath === PDF_PROBE)) {
-        this.nativePdfMeasurementFailure = null
-        try {
-          const probe = await adapter.request('command/exec', { command: ['/usr/bin/node', PDF_PROBE], cwd: '/execution', disableTimeout: true, permissionProfile: NATIVE_PERMISSION_PROFILE }, null)
-          pdfReady = probe?.exitCode === 0 && probe.stdout.trim() === 'native-pdf-ready'
-          if (!pdfReady) this.nativePdfMeasurementFailure = { stage: 'pdf-probe', code: 'NATIVE_PDF_PROBE_FAILED' }
-        } catch { this.nativePdfMeasurementFailure = { stage: 'pdf-probe', code: 'NATIVE_PDF_PROBE_FAILED' } }
-      }
+      if (checkPdf && browserReady) this.nativePdfMeasurementFailure = pdfReady ? null : { stage: 'pdf-probe', code: 'NATIVE_PDF_PROBE_FAILED' }
       phase('skill-script-probe')
       ready = !this.disposed
       if (ready) { try { scriptReady = await this._measureNativeSkillScript() } catch { this.nativeScriptMeasurementFailure = { code: 'NATIVE_SCRIPT_MEASUREMENT_FAILED' } } }

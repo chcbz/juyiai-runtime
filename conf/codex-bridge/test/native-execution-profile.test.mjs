@@ -686,7 +686,7 @@ test('PDF capability requires its real render/reopen probe; failure retains Offi
     const runtime = Object.create(NativeExecutionProfileRuntime.prototype)
     Object.assign(runtime, { materializerRoot: mkdir(resolve(f.root, 'pdf-measurements')), profile: { typedInspectionProviderNetwork: 'restricted-proxy' },
       nativeToolchain: { ...f.options.toolchain, files: [...f.options.toolchain.files, ...[BROWSER_PROBE, DOCUMENT_PROBE, PDF_PROBE].map(path => tool('/usr/bin/bash', path))] }, activeAdapters: new Map() })
-    let success = true
+    let success = true, legacy = false, fallbackCalls = 0
     runtime._measureNativeSkillScript = async () => false
     runtime.openNativeExecutionAdapter = async (inputs, id, binding, options) => {
       runtime.activeAdapters.set(id, { egress: { measureAllowedTls: async () => ({ measured: true, tlsVerified: true }) } })
@@ -694,10 +694,15 @@ test('PDF capability requires its real render/reopen probe; failure retains Offi
         request: async (_method, args, rpcTimeout) => {
           assert.equal(args.disableTimeout, true); assert.equal(Object.hasOwn(args, 'timeoutMs'), false); assert.equal(rpcTimeout, null)
           if (args.command.includes(DOCUMENT_PROBE)) return { exitCode: 0, stdout: 'native-documents-ready' }
-          if (args.command.includes(BROWSER_PROBE)) return { exitCode: 0, stdout: 'native-browser-ready' }
           if (args.command.includes(PDF_PROBE)) {
+            fallbackCalls++
+            assert.equal(legacy, true)
+            return { exitCode: 0, stdout: 'native-pdf-ready' }
+          }
+          if (args.command.includes(BROWSER_PROBE)) {
+            assert.equal(args.command.at(-1), '--with-pdf')
             assert.equal(args.permissionProfile, 'native-execution')
-            return { exitCode: success ? 0 : 1, stdout: success ? 'native-pdf-ready' : '' }
+            return { exitCode: 0, stdout: legacy ? 'native-browser-ready' : success ? 'native-browser-ready\nnative-pdf-ready' : 'native-browser-ready\nnative-pdf-unavailable' }
           }
           writeFileSync(resolve(options.draftsDirectory, 'probe.txt'), readFileSync(resolve(inputs, 'probe.txt')))
           return { exitCode: 0, stdout: 'native-declaration-probe' }
@@ -709,6 +714,10 @@ test('PDF capability requires its real render/reopen probe; failure retains Offi
     assert.deepEqual((await runtime.measureNativeExecution()).outputMimeTypes, ['text/plain', 'text/markdown', 'text/html', 'application/json', 'image/png', ...DOCUMENT_MIMES])
     assert.equal(runtime.nativeBrowserReady, true)
     assert.equal(runtime.nativePdfMeasurementFailure.code, 'NATIVE_PDF_PROBE_FAILED')
+    assert.equal(fallbackCalls, 0)
+    legacy = true
+    assert.ok((await runtime.measureNativeExecution()).outputMimeTypes.includes('application/pdf'))
+    assert.equal(fallbackCalls, 1)
     assert.equal(runtime.activeAdapters.size, 0)
   } finally { f.cleanup() }
 })

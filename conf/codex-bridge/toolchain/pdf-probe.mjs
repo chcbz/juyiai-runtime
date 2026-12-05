@@ -1,11 +1,11 @@
 /** Disposable PDF readiness probe, not a business document template. */
 import { withBrowser } from './browser-session.mjs'
+import { pathToFileURL } from 'node:url'
 import { execFileSync } from 'node:child_process'
-await withBrowser(async ({ page }) => {
+export async function verifyPdf(page) {
   await page.setContent('<meta charset="utf-8"><style>body{font-family:"Noto Sans CJK SC"}</style><p>中文文档核验 PDF-1031</p>')
   await page.pdf({ path: '/workspace/probe.pdf', format: 'A4' })
-})
-execFileSync('/usr/bin/python3', ['-I', '-B', '-c', `from pypdf import PdfReader
+  execFileSync('/usr/bin/python3', ['-I', '-B', '-c', `from pypdf import PdfReader
 from unicodedata import normalize
 reader = PdfReader('/workspace/probe.pdf', strict=True)
 assert len(reader.pages) == 1
@@ -26,4 +26,8 @@ for ref in fonts.values():
    assert descriptor and any(key in descriptor.get_object() for key in ('/FontFile', '/FontFile2', '/FontFile3')), 'Missing embedded font'
 assert fonts, 'PDF must contain fonts'
 `], { stdio: ['ignore', 'pipe', 'pipe'] })
-console.log('native-pdf-ready')
+}
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  await withBrowser(({ page }) => verifyPdf(page))
+  console.log('native-pdf-ready')
+}

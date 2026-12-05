@@ -67,11 +67,10 @@ test('real browser reads, clicks, fills, uploads, downloads and isolates context
   assert.equal(readFileSync(resolve(options.draftsDirectory, 'browser-probe.txt'), 'utf8'), 'native-browser-download')
   assert.equal(readFileSync(resolve(options.draftsDirectory, 'browser-probe.png')).subarray(0,8).toString('hex'), '89504e470d0a1a0a')
   if (process.env.CYF_NATIVE_DOCUMENT_PROBE_PYTHON) {
-    const { PDF_PROBE } = await import('../native-document-toolchain.mjs')
     const { validateNativeOutputSnapshot } = await import('../native-output-format.mjs')
     const commandArgs = args.slice(0, -2)
-    const pdf = spawnSync('/usr/bin/bwrap', [...commandArgs, '/usr/bin/node', PDF_PROBE], { encoding: 'utf8', env: { LANG: 'C.UTF-8' } })
-    assert.equal(pdf.status, 0, pdf.stderr); assert.equal(pdf.stdout.trim(), 'native-pdf-ready')
+    const pdf = spawnSync('/usr/bin/bwrap', [...commandArgs, '/usr/bin/node', BROWSER_PROBE, '--with-pdf'], { encoding: 'utf8', env: { LANG: 'C.UTF-8' } })
+    assert.equal(pdf.status, 0, pdf.stderr); assert.equal(pdf.stdout.trim(), 'native-browser-ready\nnative-pdf-ready')
     const generated = readFileSync(resolve(options.scratchDirectory, 'probe.pdf'))
     copyFileSync(resolve(options.scratchDirectory, 'probe.pdf'), resolve(options.inputDirectory, 'input.pdf'))
     const edit = spawnSync('/usr/bin/bwrap', [...commandArgs, '/usr/bin/python3', '-I', '-B', '-c', `from pypdf import PdfReader, PdfWriter

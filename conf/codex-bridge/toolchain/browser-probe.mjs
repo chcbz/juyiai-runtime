@@ -28,5 +28,16 @@ await withBrowser(async ({ context, page }) => {
   assert.equal((await readFile('/outputs/browser-probe.png')).subarray(0,8).toString('hex'), '89504e470d0a1a0a')
   await context.addCookies([{ name: 'isolated', value: 'probe', url: 'https://example.invalid' }])
 })
-await withBrowser(async ({ context }) => { assert.deepEqual(await context.cookies(), []) })
-console.log('native-browser-ready')
+let pdfReady = false
+await withBrowser(async ({ context, page }) => {
+  assert.deepEqual(await context.cookies(), [])
+  if (process.argv[2] === '--with-pdf') {
+    try {
+      const { verifyPdf } = await import('./pdf-probe.mjs')
+      await verifyPdf(page)
+      pdfReady = true
+    } catch { /* PDF is optional; never advertise it on failure. */ }
+  }
+})
+console.log(process.argv[2] !== '--with-pdf' ? 'native-browser-ready'
+  : `native-browser-ready\n${pdfReady ? 'native-pdf-ready' : 'native-pdf-unavailable'}`)
