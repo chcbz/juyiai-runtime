@@ -2058,3 +2058,23 @@ test('authenticated registration carries generic measured costs with session-loc
   assert.deepEqual(registration.pricingProfiles, expected);
   assert.equal(state.costReads.at(-1), registration.sessionGeneration);
 });
+
+test('outbound boot activates checked static subject before slow peer, never auto-activates managed subject', { timeout: 5000 }, async t => {
+  const { runUnifiedRuntime } = await import('../agent-runtime.mjs');
+  const f = await fixture(t, { count: 3 }), config = await f.config(), abort = new AbortController();
+  const [fast, slow, managed] = config.agents.map(x => x.subjectKey), events = [];
+  let finishSlow; const pending = new Promise(resolve => { finishSlow = resolve; });
+  const rescue = setTimeout(finishSlow, 1500);
+  try {
+    await runUnifiedRuntime({ config: { ...config, hostingControl: { outbound: {} } }, apiOrigin: 'https://api.example.test', signal: abort.signal,
+      createControl: async ({ deferOutboundResume }) => { assert.equal(deferOutboundResume, true); events.push('control'); return {
+        control: { managesActivation: k => k === managed, releaseOwnership: async () => {} }, close: async () => {}, resumeAfterStaticBoot: () => events.push('resume') }; },
+      createAdapters: async () => ({ createExecutor: ({subjectKey: k}) => ({ initialize: async () => { if (k === slow) await pending; events.push('checked:'+k); },
+        activate: async () => { events.push('activate:'+k); if (k === fast) finishSlow(); }, ready: () => true, close: async () => {}, pause: async () => {} }),
+        close: async () => {}, heartbeat: async () => abort.abort() }) });
+    assert.ok(events.indexOf('control') < events.indexOf('checked:'+fast));
+    assert.ok(events.includes('activate:'+fast)); assert.ok(events.indexOf('checked:'+fast) < events.indexOf('activate:'+fast));
+    assert.ok(events.indexOf('activate:'+fast) < events.indexOf('checked:'+slow)); assert.ok(!events.includes('activate:'+managed));
+    assert.ok(events.indexOf('checked:'+slow) < events.indexOf('resume'));
+  } finally { clearTimeout(rescue); finishSlow(); }
+});

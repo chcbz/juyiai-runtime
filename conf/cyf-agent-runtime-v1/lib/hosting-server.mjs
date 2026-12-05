@@ -112,7 +112,12 @@ export async function createHostingControlServer(options) {
       ? new HostingOutboundHost({ control, apiOrigin: options.apiOrigin, logger: options.logger })
       : await startHostingServer({ control });
     // Directory availability must not hold existing business startup hostage.
-    if (server.refresh) void server.refresh().catch(error => server.isolated(error));
-    control.resumeAdmitted(); return server;
+    const resume = () => {
+      if (server.refresh) void server.refresh().catch(error => server.isolated(error));
+      control.resumeAdmitted();
+    };
+    if (options.config.outbound && options.deferOutboundResume) server.resumeAfterStaticBoot = resume;
+    else resume();
+    return server;
   } catch (cause) { await control.close(); await control.releaseOwnership(); throw cause; }
 }

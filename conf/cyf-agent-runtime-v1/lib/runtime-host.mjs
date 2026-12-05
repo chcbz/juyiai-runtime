@@ -80,20 +80,22 @@ export class RuntimeHost {
     return next;
   }
 
-  start() {
+  start(hooks) {
     if (this.stopPromise) return Promise.reject(error('RUNTIME_HOST_STOPPED'));
     if (this.startPromise) return this.startPromise;
-    this.startPromise = this.startAll();
+    this.startPromise = this.startAll(hooks);
     return this.startPromise;
   }
 
-  async startAll() {
+  async startAll({ onOwned, onInitialized } = {}) {
     this.releaseHost = await acquireRuntimeOwnership(this.config.stateRoot, { hostId: this.config.hostId, instanceId: this.instanceId });
+    await onOwned?.();
     // Each Agent may initialize independently. One bad local state never grants
     // it a channel, but does not tear down the other initialized Agents.
     await Promise.all([...this.agents.keys()].map(key => this.withAgent(key, async state => {
       if (this.stopping) return;
       await this.initializeAgent(key, state);
+      if (!this.stopping && state.phase === 'INITIALIZED') onInitialized?.(key);
     })));
     return this.snapshot();
   }

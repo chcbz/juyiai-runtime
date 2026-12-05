@@ -44,21 +44,25 @@ export async function runUnifiedRuntime({ config, apiOrigin, instanceId = random
   const host = new RuntimeHost({ config, instanceId, createExecutor: adapters.createExecutor, flushEvidence: adapters.flushEvidence, cleanPrivateData: adapters.cleanPrivateData, admitRelationship: adapters.admitRelationship, logger });
   let controlServer = null;
   try {
-    await host.start();
-    if (config.hostingControl) controlServer = await createControl({ host, config: config.hostingControl, apiOrigin, workspacePolicies, logger });
-    const activate = config.agents.map(agent => {
-      if (controlServer?.control.managesActivation(agent.subjectKey) || host.agents.get(agent.subjectKey).phase !== 'INITIALIZED') return Promise.resolve();
-      return host.activate(agent.subjectKey).catch(error => logger('runtime-agent-isolated', { subjectKey: agent.subjectKey, category: classifyRuntimeError(error).kind }));
-    });
-    // Activation may wait for a directed registration, but SIGTERM must still
-    // reach each transport/owned engine, not queue behind the lifecycle gate.
+    // Outbound control has no listener. Validate its journal and ownership before
+    // activating any local subject; defer its workers until static boot is joined.
+    const early = !config.hostingControl || (config.agents.length > 0 && Boolean(config.hostingControl.outbound));
+    const openControl = async deferOutboundResume => {
+      controlServer = await createControl({ host, config: config.hostingControl, apiOrigin, workspacePolicies, logger, deferOutboundResume });
+    };
+    const activate = key => {
+      if (!signal.aborted && !controlServer?.control.managesActivation(key) && host.agents.get(key).phase === 'INITIALIZED')
+        void host.activate(key).catch(error => logger('runtime-agent-isolated', { subjectKey: key, category: classifyRuntimeError(error).kind }));
+    };
     const stop = () => { void controlServer?.close().catch(() => {}); void adapters.close().catch(() => {}); };
     signal.addEventListener('abort', stop, { once: true });
     try {
+      await host.start(early ? { onOwned: config.hostingControl ? () => openControl(true) : undefined, onInitialized: activate } : undefined);
+      if (!signal.aborted) {
+        if (!early) { await openControl(false); for (const agent of config.agents) activate(agent.subjectKey); }
+        else controlServer?.resumeAfterStaticBoot?.();
+      }
       if (signal.aborted) stop();
-      // Per-Agent registration is independent from the host heartbeat loop.
-      // Every activation has its own rejection handler above.
-      void Promise.allSettled(activate);
       while (!signal.aborted) {
         // Reload only operator-owned grants. One malformed replacement leaves existing
         // transports intact; API revocation remains authoritative on every exchange.
