@@ -48,7 +48,10 @@ export async function runUnifiedRuntime({ config, apiOrigin, instanceId = random
     // activating any local subject; defer its workers until static boot is joined.
     const early = !config.hostingControl || (config.agents.length > 0 && Boolean(config.hostingControl.outbound));
     const openControl = async deferOutboundResume => {
-      controlServer = await createControl({ host, config: config.hostingControl, apiOrigin, workspacePolicies, logger, deferOutboundResume });
+      controlServer = await createControl({ host, config: config.hostingControl, apiOrigin, workspacePolicies, logger, deferOutboundResume, certifyInstallation: async (agent,origin) => {
+        const {certifyNewInstallation} = await import('../codex-bridge/agent-client.mjs');
+        await certifyNewInstallation(agent,origin);
+      } });
     };
     const activate = key => {
       if (!signal.aborted && !controlServer?.control.managesActivation(key) && host.agents.get(key).phase === 'INITIALIZED')

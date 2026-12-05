@@ -1,4 +1,4 @@
-import { certifyNativeRelease, loadNativeRelease, certifyTypedRelease, loadTypedRelease } from './native-release-readiness.mjs'
+import { onNewInstallation, storeLocalRunnerReadback, loadLocalRunnerReadback, certifyNativeRelease, loadNativeRelease, certifyTypedRelease, loadTypedRelease } from './native-release-readiness.mjs'
 import { selectNativeImageTool, validateNativeImageSettings } from './native-image-tool.mjs'
 import { readModelAuthFile } from './model-auth.mjs'
 import { isDeepStrictEqual } from 'node:util'
@@ -4245,7 +4245,7 @@ export const bindMeasuredSkillSession = (state, binding) => {
   state.skillInstallManager?.bindSession(binding)
   if (!state.skillRegistry || JSON.stringify(state.skillRegistry.scope) !== JSON.stringify(binding.scope)) {
     state.skillRegistry?.setSession(null)
-    const localRunner = createLocalScriptRunner({ bwrapBin: state.profile.typedInspectionBwrapBin || '/usr/bin/bwrap' })
+    const localRunner = createLocalScriptRunner({ loadReadback: loadLocalRunnerReadback })
     state.skillRunners = new Map([
       ['local-script', localRunner]
     ])
@@ -6274,20 +6274,29 @@ export const runtimeInstallationProfile = (agent, apiOrigin) => {
 }
 
 // Deployment-time only: never acquire production inbox/session ownership or use request roots.
-export async function certifyAgentNativeRelease(agent, apiOrigin, scratch) {
+export async function certifyNewInstallation(agent, origin) {
+  const identity = {runtimeSubjectKey:agent.subjectKey, runtimeIdentity:agent.manifest}
+  return onNewInstallation(identity,(work,receipts)=>certifyAgentNativeRelease(agent,origin,work,receipts))
+}
+export async function certifyAgentNativeRelease(agent, apiOrigin, scratch, receipts) {
+  if (!receipts) {
+    const runner = createLocalScriptRunner({saveReadback:storeLocalRunnerReadback})
+    if (!(await runner.probeTool()).ready) throw new Error('RELEASE_LOCAL_RUNNER_REGRESSION_FAILED')
+  }
+
   const p = {...normalizeProfile(runtimeInstallationProfile(agent, apiOrigin), {}, 0, {isolated:true}), runtimeSubjectKey:agent.subjectKey, runtimeIdentity:agent.manifest}
   const provider = nativeExecutionProfile(p)
   const restricted = Boolean(provider.typedInspectionProviderId && provider.typedInspectionProviderBaseUrl && provider.typedInspectionProviderNetwork === 'restricted-proxy')
   let declaration = null
   if (restricted && p.workspaceFileApiOrigin && p.workspaceFileRootDir) {
     const runtime = new NativeExecutionProfileRuntime({profile:p, materializerRoot:resolve(scratch,'inputs'), stateRoot:resolve(scratch,'state'), bwrapBin:p.typedInspectionBwrapBin})
-    try { declaration = await certifyNativeRelease(runtime) } finally { await runtime.dispose() }
+    try { declaration = await certifyNativeRelease(runtime,receipts) } finally { await runtime.dispose() }
   }
   for (const [kind,Class,profile] of [['discussion',TextDiscussionProfileRuntime,provider],['materials',TypedInspectionProfileRuntime,p]]) {
     if (kind === 'materials' && !(p.inputCarriers && p.workspaceFileApiOrigin && p.typedInspectionRootDir)) continue
     if (kind === 'discussion' && !(restricted && p.chatEngine === 'app-server' && p.workspaceFileRootDir)) continue
     const r=new Class({profile,materializerRoot:resolve(scratch,kind+'-input'),stateRoot:resolve(scratch,kind+'-state'),bwrapBin:p.typedInspectionBwrapBin})
-    try { await certifyTypedRelease(r,kind) } finally { await r.dispose() }
+    try { await certifyTypedRelease(r,kind,receipts) } finally { await r.dispose() }
   }
   return declaration
 }

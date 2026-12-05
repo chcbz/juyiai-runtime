@@ -170,3 +170,14 @@ test('ZIP-verified package dependency replacement after real probe prevents effe
   assert.equal((await runner.probe(f.context)).ready, false)
   assert.equal(launches.length, count)
 })
+
+test('fresh runners recover the deployed behavioral result without spawning the smoke script', async () => {
+  let record; const reference = await createLocalScriptRunner({saveReadback:(key,readback)=>{record={key,readback}}}).probeTool()
+  assert.equal(reference.ready,true)
+  let spawns = 0; const spawnFn = () => { spawns++; throw Error('unexpected smoke script') }
+  for(let i=0;i<2;i++) assert.deepEqual(await createLocalScriptRunner({spawnFn,loadReadback:key=>{
+    assert.equal(key,record.key);return record.readback
+  }}).probeTool(),reference)
+  assert.equal((await createLocalScriptRunner({spawnFn,loadReadback:()=>null}).probeTool()).ready,false)
+  assert.equal(spawns,0)
+})

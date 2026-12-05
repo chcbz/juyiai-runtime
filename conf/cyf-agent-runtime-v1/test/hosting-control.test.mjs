@@ -876,3 +876,13 @@ test('receipt inspection resolves the materialized hosted subject without reconc
   await rm(file); await assert.rejects(inspect()); await assert.rejects(lstat(file),{code:'ENOENT'});
   assert.deepEqual(await readFile(f.control().path),journal); assert.equal(f.sessionCount(),sessions); assert.equal(f.enrollmentCount(),enrollments);
 });
+
+test('new installation regression precedes admission and is not repeated on ensure or resume', async t => {
+  const f = await hostingFixture(t), c = f.control(); let attempts = 0;
+  c.certifyInstallation = async agent => { assert.ok(agent.manifest.manifestSha256); if (++attempts === 1) throw new Error('regression failed'); };
+  const prepared = await c.handle(prepare), request = candidateRequest(prepare,prepared,'ensure');
+  await assert.rejects(c.handle(request),/regression failed/);
+  assert.equal(f.enrollmentCount(),0); assert.equal((await c.handle({...request,method:'observe'})).outcome,'UNKNOWN');
+  await c.handle(request); await f.settle(); await c.handle(request); c.resumeAdmitted(); await f.settle();
+  assert.equal(attempts,2); assert.equal(f.enrollmentCount(),1);
+});

@@ -69,9 +69,9 @@ export async function receiptInspectionAgent(config, key) {
 }
 
 export class HostingControl {
-  constructor({ host, config, apiOrigin, clientFactory = settings => new RuntimeV1Client(settings), workspacePolicies = new Map(), now = Date.now, logger = () => {}, observeInventory = observeInstalledSkillInventory }) {
+  constructor({ host, config, apiOrigin, clientFactory = settings => new RuntimeV1Client(settings), workspacePolicies = new Map(), now = Date.now, logger = () => {}, certifyInstallation = null, observeInventory = observeInstalledSkillInventory }) {
     this.host = host; this.config = validateHostingConfig(config); this.apiOrigin = apiOrigin; this.clientFactory = clientFactory; this.workspacePolicies = workspacePolicies; this.now = now; this.logger = logger;
-    this.observeInventory = observeInventory;
+    this.observeInventory = observeInventory; this.certifyInstallation = certifyInstallation;
     this.path = resolve(config.managedRoot, 'hosting-journal.json'); this.state = null; this.release = null;
     this.gates = new Map(); this.journalGate = Promise.resolve(); this.jobs = new Map(); this.started = new Set(); this.aborters = new Map(); this.live = new Map(); this.closing = false; this.journalFailed = false;
   }
@@ -489,6 +489,16 @@ export class HostingControl {
         throw hostingError('RUNTIME_HANDOVER_PENDING');
       if (request.method === 'ensure' && operation.admittedAt === null) {
         if (request.operationKind === 'REPROVISION' && request.validUntil <= this.now()) throw hostingError('HOSTING_LEASE_EXPIRED');
+        // Only the explicit admission of a new installation runs regression;
+        // observer calls, ordinary boots and resumed orders never execute it.
+        if (this.certifyInstallation && request.operationKind === 'INITIAL') {
+          const agent = this.subjectAgent(currentSubject);
+          if (currentSubject.staticProfileId === undefined) {
+            for (const path of [resolve(this.config.managedRoot,subjectKey),agent.profile.codexHome,agent.profile.codexWorkdir]) await ensurePrivateDirectory(path);
+            await this.materializeConfig(agent,currentSubject.template);
+          }
+          await this.certifyInstallation(agent,this.apiOrigin);
+        }
         await this.mutate(state => {
           const candidate = state.operations[key]; const managed = state.subjects[subjectKey];
           const active = state.operations[managed.activeOperationKey];

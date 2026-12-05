@@ -69,23 +69,28 @@ console.log(JSON.stringify({schemaVersion:1,nodeVersion:process.version,
  outputWritten:fs.readFileSync(request.outputDirectory+'/probe.txt','utf8')==='probe',
  privateCwd:process.cwd()===request.outputDirectory,privateHome:process.env.HOME===request.outputDirectory,
  cleanEnvironment:Object.keys(process.env).every(key=>['LANG','HOME','PATH'].includes(key))&&process.env.PATH===''}));`
-export function createLocalScriptRunner({ nodeBinary = process.execPath, spawnFn = spawn } = {}) {
+export function createLocalScriptRunner({ nodeBinary = process.execPath, spawnFn = spawn, loadReadback = null, saveReadback = null } = {}) {
   let measurement = null
   const measure = async () => {
     const tools = await toolIdentity(nodeBinary), key = skillDigest(tools)
     if (measurement?.key === key) return measurement
-    const root = mkdtempSync(resolve(tmpdir(), 'skill-local-probe-'))
-    try {
-      for (const dir of ['package', 'outputs']) mkdirSync(resolve(root, dir), { mode: 0o700 })
-      writeFileSync(resolve(root, 'package/probe.mjs'), probeScript, { mode: 0o400 })
-      const input = resolve(root, 'input')
-      writeFileSync(input, 'local-script-probe', { mode: 0o400 })
-      const readback = await childResult(spawnFn, tools, buildLocalScriptArgv({ packageRoot: resolve(root, 'package'), entrypoint: 'probe.mjs' }),
-        { input, outputDirectory: resolve(root, 'outputs') })
-      if (readback.schemaVersion !== 1 || typeof readback.nodeVersion !== 'string'
+    let readback
+    if (loadReadback) readback = await loadReadback(key)
+    else {
+      const root = mkdtempSync(resolve(tmpdir(), 'skill-local-probe-'))
+      try {
+        for (const dir of ['package', 'outputs']) mkdirSync(resolve(root, dir), { mode: 0o700 })
+        writeFileSync(resolve(root, 'package/probe.mjs'), probeScript, { mode: 0o400 })
+        const input = resolve(root, 'input')
+        writeFileSync(input, 'local-script-probe', { mode: 0o400 })
+        readback = await childResult(spawnFn, tools, buildLocalScriptArgv({ packageRoot: resolve(root, 'package'), entrypoint: 'probe.mjs' }),
+          { input, outputDirectory: resolve(root, 'outputs') })
+      } finally { rmSync(root, { recursive: true, force: true }) }
+    }
+    if (readback.schemaVersion !== 1 || typeof readback.nodeVersion !== 'string'
           || ![readback.inputDelivered, readback.outputWritten, readback.privateCwd, readback.privateHome, readback.cleanEnvironment].every(value => value === true)) fail('SKILL_LOCAL_PROCESS_UNAVAILABLE')
-      measurement = { key, tools, readback, digest: skillDigest({ tools, readback }) }; return measurement
-    } finally { rmSync(root, { recursive: true, force: true }) }
+    if (saveReadback) await saveReadback(key,readback)
+    measurement = { key, tools, readback, digest: skillDigest({ tools, readback }) }; return measurement
   }
   return {
     probe: async context => {
