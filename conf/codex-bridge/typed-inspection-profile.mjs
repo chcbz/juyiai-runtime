@@ -53,7 +53,8 @@ export class TypedInspectionProfileRuntime extends IsolatedEngineProfileRuntime 
       ...stageCodexHome(this.profile, directory, { meteredDiscussion: Boolean(meteredEgress), meteredEgress }) }
   }
   // Lifecycle measurement and actual launch use the same local policy, never server expectations.
-  discussionCostConfiguration(schema = this.nativeReadback?.schema) {
+  discussionCostConfiguration(schema = this.releaseSchema || this.nativeReadback?.schema) {
+    if (this.releaseSchema) return !this.disposed && schema?.binaryIdentityDigest===this.releaseSchema.binaryIdentityDigest ? this.releaseCost : null
     const profile=this.profile, measured=this.measurement, original=this.nativeReadback?.schema
     if(this.disposed || usesChatFiles(profile) || profile.typedInspectionProviderNetwork!=='restricted-proxy'
         || measured?.measured!==true || !measured.providerExecutionNetworkAttestation || !measured.providerSystemProxyEnabled
@@ -208,7 +209,7 @@ export class TypedInspectionProfileRuntime extends IsolatedEngineProfileRuntime 
           await egress.start()
           if (this.disposed) fail('TYPED_INSPECTION_PROFILE_DISPOSED')
           adapter = await this._spawnAdapter({ inputDirectory: emptyInputs, engineState,
-            schemaMeasurement: this.nativeReadback.schema, networkMode: 'provider-restricted', proxyUrl: egress.proxyUrl })
+            schemaMeasurement: this.releaseSchema || this.nativeReadback.schema, networkMode: 'provider-restricted', proxyUrl: egress.proxyUrl })
           await egress.bindOwner(adapter.child, this.bwrap)
           await egress.attach(); await this._initializeAndSeal(adapter)
         } else {
@@ -252,9 +253,10 @@ export class TypedInspectionProfileRuntime extends IsolatedEngineProfileRuntime 
   }
   measurementInputs() { return exactSupportedInputs(this.profile.typedInspectionSupportedInputs) }
   carrierEvidence(options) { return loadTypedInspectionCarrierEvidence(options) }
-  async measure() {
+  async measure({ deploymentRegression = false } = {}) {
     if (this.disposed) fail('TYPED_INSPECTION_PROFILE_DISPOSED')
     if (this.measurement) return this.measurement
+    if (this.profile.runtimeIdentity && !deploymentRegression) fail('RELEASE_PROFILE_REGRESSION_REQUIRED')
     if (usesChatFiles(this.profile)) {
       // CHAT now needs the same process-wide toolchain before material readiness,
       // not only in the later native-execution startup phase.
@@ -370,7 +372,7 @@ export class TypedInspectionProfileRuntime extends IsolatedEngineProfileRuntime 
     let adapter
     try {
       await egress.start(); checkActive()
-      adapter = await this._spawnAdapter({ inputDirectory, engineState, schemaMeasurement: this.nativeReadback.schema, networkMode: 'provider-restricted', proxyUrl: egress.proxyUrl })
+      adapter = await this._spawnAdapter({ inputDirectory, engineState, schemaMeasurement: this.releaseSchema || this.nativeReadback.schema, networkMode: 'provider-restricted', proxyUrl: egress.proxyUrl })
       checkActive(); await egress.bindOwner(adapter.child, this.bwrap); await egress.attach(); checkActive(); await this._initializeAndSeal(adapter); checkActive()
       if (!emptyMcpCatalog(adapter.readback.tools)) fail('TYPED_INSPECTION_NATIVE_MCP_CATALOG_NOT_EMPTY')
       this.suspendedNativeStates?.delete(requestKey)

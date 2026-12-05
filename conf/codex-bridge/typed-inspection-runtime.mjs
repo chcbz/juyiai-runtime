@@ -1,3 +1,4 @@
+import {isReleasedInspection} from "./native-release-readiness.mjs"
 import { ChatMaterialByteCache } from './chat-material-byte-cache.mjs'
 import { IMAGE_INPUT_MIMES, normalizeImageInput, IMAGE_TRANSFORM_ID } from './image-input.mjs'
 import { prepareImageDerivative } from './image-input-file.mjs'
@@ -140,9 +141,9 @@ export const resolveTypedInspectionRequest = (profile, message) => {
   return freeze({ ...typed, manifest: freeze(manifest) })
 }
 
-const assertMeasuredInspectionProfile = ({ profile, typed, adapter, isolationReadback }) => {
+const assertMeasuredInspectionProfile = ({ profile, typed, adapter, isolationReadback, releasedInspection }) => {
   if (profile?.typedInspectionEnabled !== true) fail('TYPED_INSPECTION_DISABLED')
-  if (!typedDeliberationAdapterReady(profile, adapter)) fail('TYPED_INSPECTION_NATIVE_ADAPTER_UNAVAILABLE')
+  if (!(releasedInspection && !adapter) && !typedDeliberationAdapterReady(profile, adapter)) fail('TYPED_INSPECTION_NATIVE_ADAPTER_UNAVAILABLE')
   const manifestProfile = typed.manifest.profile
   const keys = ['schemaVersion', 'measured', 'profileId', 'engineContractId', 'enginePolicyDigest', 'toolPolicyDigest', 'inputPolicyDigest', 'toolPolicy', 'recovery', 'supportedInputs']
   if (!exactKeys(isolationReadback, keys) || isolationReadback.schemaVersion !== 1 || isolationReadback.measured !== true ||
@@ -515,7 +516,7 @@ export const runTypedInspection = async (profile, message, {
   if (typed.discussionFacts.schemaVersion === 3) fail('INSPECT_ROUTE_RETIRED')
   const measuredAdapter = adapter || (profileRuntime?.nativeReadback ? { closed: false, readback: profileRuntime.nativeReadback } : null)
   const measuredReadback = isolationReadback || profileRuntime?.contractReadback || null
-  assertMeasuredInspectionProfile({ profile, typed, adapter: measuredAdapter, isolationReadback: measuredReadback })
+  assertMeasuredInspectionProfile({ profile, typed, adapter: measuredAdapter, isolationReadback: measuredReadback, releasedInspection: isReleasedInspection(profileRuntime) })
   if (!materializer || typeof materializer.materialize !== 'function' || typeof sendFinal !== 'function') fail('TYPED_INSPECTION_RUNTIME_CONFIG_INVALID')
   const materialized = await materializer.materialize({ message, typed })
   const converted = buildTypedInspectionNativeInputs({ authorizationId: typed.authorizationId, manifestDigest: typed.manifestDigest, sources: materialized.sources.map(source => carrierSource(source, profileRuntime, materialized.directory)), adapters: nativeInputAdapters })
@@ -570,7 +571,7 @@ export const recoverTypedInspection = async (profile, message, record, {
   if (record?.finalPrepared) return publishPreparedInspectionFinal({ profile, message, typed, finalPrepared: record.finalPrepared, controls, sendFinal })
   const measuredAdapter = adapter || (profileRuntime?.nativeReadback ? { closed: false, readback: profileRuntime.nativeReadback } : null)
   const measuredReadback = isolationReadback || profileRuntime?.contractReadback || null
-  assertMeasuredInspectionProfile({ profile, typed, adapter: measuredAdapter, isolationReadback: measuredReadback })
+  assertMeasuredInspectionProfile({ profile, typed, adapter: measuredAdapter, isolationReadback: measuredReadback, releasedInspection: isReleasedInspection(profileRuntime) })
   const preparation = validatePreparation(record?.preparation, typed)
   const engineThreadId = record?.engine?.threadId || preparation.engineThreadId
   const expectedTurnId = record?.engine?.turnId || null

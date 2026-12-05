@@ -160,7 +160,10 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
       const disconnect = () => { reportCosts=costProfileReporter();profileSequence=0n;profileSha=null;recheckProfile=null;registrationEpoch++; channelState = 'disconnected'; lastPresenceAckAt = null; registeredAt = null; serviceReadyAt = null; channelConfirmed = false; managementSession = null; observer?.disconnect(); executor.disconnected(); client.invalidateSession(); };
       const connectOnce = async signal => {
         channelState = 'connecting';
+        const authStart=performance.now();
         const session = await client.session({ signal });
+        try { logger('runtime-channel-timing',{subjectKey:options.subjectKey,phase:'authenticate',durationMs:performance.now()-authStart}); } catch {}
+        const authenticated=performance.now(); let opened=null,reported=false;
         if (signal.aborted) return;
         observer = new RegistrationAckObserver({ agentId: session.canonicalAgentId, runtimeInstanceId: instanceId,
           sessionProof: session, logger: { log() {}, warn() {} } });
@@ -170,7 +173,7 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
           const stopped = () => current.close(); signal.addEventListener('abort', stopped, { once: true });
           let ended = false;
           const end = error => { if (ended) return; ended = true; signal.removeEventListener('abort', stopped); if (socket === current) disconnect(); error ? rejectConnection(error) : resolveConnection(); };
-          current.on('open', () => { if (socket === current && !signal.aborted) register(); });
+          current.on('open', () => { if (socket === current && !signal.aborted) { opened=performance.now();register(); } });
           current.on('error', error => { if (socket === current && !signal.aborted) logger('runtime-channel-error', runtimeErrorFacts(error)); });
           current.on('close', (code) => end(code === 1008 ? Object.assign(adapterError('RUNTIME_CHANNEL_REVOKED'), { status: 403 }) : null));
           current.on('unexpected-response', (_request, response) => { current.terminate(); end(Object.assign(adapterError('RUNTIME_HANDSHAKE_REJECTED'), { status: response.statusCode })); });
@@ -224,7 +227,7 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
               // activation waits for the follow-up catalog registration ACK; otherwise the
               // shared host could freeze INITIALIZED while re-registration is in flight.
               const measuring = executor.bindSkillSession?.(skillSessionBinding(payload, session)) === true;
-              if (!measuring) { resolveActivated?.(); resume(); }
+              if (!measuring) { if(!reported && opened!==null && ready()){ reported=true;try{logger('runtime-channel-timing',{subjectKey:options.subjectKey,phase:'registered-ready',socketOpenMs:opened-authenticated,registrationMs:performance.now()-opened})}catch{} } resolveActivated?.(); resume(); }
               return;
             }
             if (observed === 'rejected') {
@@ -467,6 +470,7 @@ export const EXECUTION_PAYLOAD_FILES = Object.freeze([
   "skill-inventory.mjs",
   "native-execution-profile.mjs",
   "native-document-toolchain.mjs",
+  "native-release-readiness.mjs",
   "native-browser-toolchain.mjs",
   "app-server-adapter.mjs",
   "app-server-usage.mjs",

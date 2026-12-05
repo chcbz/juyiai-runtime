@@ -171,3 +171,13 @@ test('text measurement failure and shutdown do not advertise readiness or disabl
   assert.equal(await pending, null); assert.equal(published, 0)
   assert.equal(await ensureTextDiscussionProfile(closing), null)
 })
+
+test('installed subject missing a deployment receipt never runs a synthetic order or claims its capabilities',async()=>{
+  const runtimeIdentity={manifestSha256:'sha256:'+'1'.repeat(64)}
+  const p={...profile,runtimeIdentity,runtimeSubjectKey:'e'.repeat(64)}
+  let probes=0;const r={profile:p,measureNativeExecution(){probes++},measure(){probes++}}
+  const state={profile:p,nativeExecutionProfileRuntime:r,textDiscussionProfileRuntime:r}
+  assert.equal(await ensureNativeExecutionProfile(state,{initializeToolchain:async()=>{},publish(){}}),null)
+  assert.equal(await ensureTextDiscussionProfile(state,{publish(){}}),null)
+  assert.equal(probes,0);assert.equal(r.nativeExecutionReadback,undefined)
+})

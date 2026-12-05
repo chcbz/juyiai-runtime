@@ -1,3 +1,4 @@
+import { certifyNativeRelease, loadNativeRelease, certifyTypedRelease, loadTypedRelease } from './native-release-readiness.mjs'
 import { selectNativeImageTool, validateNativeImageSettings } from './native-image-tool.mjs'
 import { readModelAuthFile } from './model-auth.mjs'
 import { isDeepStrictEqual } from 'node:util'
@@ -2411,6 +2412,15 @@ export class SerialExecutionGate {
     let release
     this.tail = new Promise(resolvePromise => { release = resolvePromise })
     return prior.then(task).finally(release)
+  }
+}
+
+// Bound simultaneous engine boot without holding a lane on behalf of another Agent.
+export class AgentBootGate {
+  constructor() { this.active=0; this.waiters=[] }
+  async run(task) {
+    if(this.active<2) this.active++; else await new Promise(resolve=>this.waiters.push(resolve))
+    try { return await task() } finally { const next=this.waiters.shift(); if(next) next(); else this.active-- }
   }
 }
 
@@ -5610,7 +5620,8 @@ export const ensureTextDiscussionProfile = (state, { publish = publishTypedInspe
     const runtime = state.textDiscussionProfileRuntime
     state.textDiscussionProfilePromise = Promise.resolve().then(async () => {
       if (state.disposed || state.profileClosing) return null
-      await runtime.measure()
+      if (state.profile.runtimeIdentity) await loadTypedRelease(runtime, 'discussion')
+      else await runtime.measure()
       return state.disposed || state.profileClosing ? null : runtime.discussionCostConfiguration()
     }).catch(error => {
       state.textDiscussionProfileFailure = { code: error.code || 'CHAT_METERED_PROFILE_UNAVAILABLE' }
@@ -5635,7 +5646,7 @@ export const ensureNativeExecutionProfile = (state, { initializeToolchain = init
         throw Object.assign(new Error('NATIVE_EXECUTION_PROVIDER_CONFIG_REQUIRED'), { code: 'NATIVE_EXECUTION_PROVIDER_CONFIG_REQUIRED' })
       await initializeToolchain(runtime)
       if (state.disposed || state.profileClosing) return null
-      const ready = await runtime.measureNativeExecution()
+      const ready = state.profile.runtimeIdentity ? await loadNativeRelease(runtime) : await runtime.measureNativeExecution()
       if (!ready) {
         const failure = runtime.nativeExecutionMeasurementFailure
         console.warn(`native execution profile unavailable | profile=${state.profile.profileId} | stage=${failure?.stage || 'readiness'} | code=${failure?.code || 'NATIVE_EXECUTION_PROFILE_UNAVAILABLE'}`)
@@ -5834,7 +5845,7 @@ const createProfileState = (profile, profileConfig = config, { deferNativeStartu
   }
   state.ensureTypedInspectionProfile = async () => {
     if (!state.typedInspectionProfileRuntime || state.typedInspectionProfileFailure) return state.typedInspectionProfileRuntime
-    if (!state.typedInspectionProfilePromise) state.typedInspectionProfilePromise = state.typedInspectionProfileRuntime.measure().then(() => {
+    if (!state.typedInspectionProfilePromise) state.typedInspectionProfilePromise = (profile.runtimeIdentity ? loadTypedRelease(state.typedInspectionProfileRuntime, 'materials') : state.typedInspectionProfileRuntime.measure()).then(() => {
       if (!state.disposed && !state.profileClosing && getProfileState(profile) === state) publishTypedInspectionReadiness(profile, state)
       return state.typedInspectionProfileRuntime
     }).catch(error => {
@@ -6262,6 +6273,19 @@ export const runtimeInstallationProfile = (agent, apiOrigin) => {
       workspaceFileRootDir: profile.workspaceFileRootDir || resolve(agent.stateRoot, 'workspace-files') } : {}) }
 }
 
+// Deployment-time only: never acquire production inbox/session ownership or use request roots.
+export async function certifyAgentNativeRelease(agent, apiOrigin, scratch) {
+  const p = {...normalizeProfile(runtimeInstallationProfile(agent, apiOrigin), {}, 0, {isolated:true}), runtimeSubjectKey:agent.subjectKey, runtimeIdentity:agent.manifest}
+  const runtime = new NativeExecutionProfileRuntime({profile:p, materializerRoot:resolve(scratch,'inputs'), stateRoot:resolve(scratch,'state'), bwrapBin:p.typedInspectionBwrapBin})
+  let declaration
+  try { declaration=await certifyNativeRelease(runtime) } finally { await runtime.dispose() }
+  for (const [kind,Class,profile] of [['discussion',TextDiscussionProfileRuntime,nativeExecutionProfile(p)],['materials',TypedInspectionProfileRuntime,p]]) {
+    if(kind==='materials' && !(p.inputCarriers && p.typedInspectionRootDir) || kind==='discussion' && !(profile.typedInspectionProviderId && profile.typedInspectionProviderNetwork==='restricted-proxy')) continue
+    const r=new Class({profile,materializerRoot:resolve(scratch,kind+'-input'),stateRoot:resolve(scratch,kind+'-state'),bwrapBin:p.typedInspectionBwrapBin})
+    try { await certifyTypedRelease(r,kind) } finally { await r.dispose() }
+  }
+  return declaration
+}
 const runtimeFileAuthProvider = profile => {
   const p = nativeExecutionProfile(profile)
   return p.typedInspectionProviderId ? {id:p.typedInspectionProviderId, baseUrl:p.typedInspectionProviderBaseUrl, wireApi:p.typedInspectionProviderWireApi || 'responses'} : null
@@ -6321,7 +6345,7 @@ export const createRuntimeExecutionHost = ({ agents, runtimeInstanceId, apiOrigi
   // Binary/schema trust measurements are synchronous. Do not let another
   // subject's measurement block the event loop while a native RPC awaits its
   // transport response. This gates boot only, never work or authentication.
-  const nativeInitializationGate = new SerialExecutionGate()
+  const nativeInitializationGate = new AgentBootGate()
   const closeEntry = async entry => {
     if (entry.closed) return
     if (entry.state) await disposeProfileState(entry.state, 'Runtime executor stopped')
@@ -6387,11 +6411,11 @@ export const createRuntimeExecutionHost = ({ agents, runtimeInstanceId, apiOrigi
           entry.state = await observeRuntimePhase(logger, subjectKey, 'profile-state-initialize', () => createProfileState(entry.profile, { ...config, commandInboxDir: resolve(entry.agent.stateRoot, 'inbox') }, { deferNativeStartup: true }))
           profileStates.set(profileStateKey(entry.profile), entry.state)
           if (entry.state.processor.failClosedError) throw entry.state.processor.failClosedError
-          await observeRuntimePhase(logger, subjectKey, 'input-carriers-measure', () => entry.state.ensureTypedInspectionProfile?.())
+          await observeRuntimePhase(logger, subjectKey, 'input-carriers-load', () => entry.state.ensureTypedInspectionProfile?.())
           // Keep the entire native probe inside the existing boot gate. Otherwise
           // the next subject's synchronous measurement can starve its pending RPC.
-          await observeRuntimePhase(logger, subjectKey, 'native-execution-measure', () => entry.state.ensureNativeExecutionProfile())
-          await observeRuntimePhase(logger, subjectKey, 'text-discussion-measure', () => entry.state.ensureTextDiscussionProfile())
+          await observeRuntimePhase(logger, subjectKey, 'native-execution-load', () => entry.state.ensureNativeExecutionProfile())
+          await observeRuntimePhase(logger, subjectKey, 'text-discussion-load', () => entry.state.ensureTextDiscussionProfile())
           await observeRuntimePhase(logger, subjectKey, 'app-server-initialize', () => entry.state.ensureAppServer?.())
           return { initialized: true, authenticated: false }
         }),
