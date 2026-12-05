@@ -77,22 +77,27 @@ export function verifyHostedWireContract({
   fixturePath = resolve(contractRoot, 'api-hosted-wire-v1.json'),
   provenancePath = resolve(contractRoot, 'api-hosted-wire-v1.provenance.json')
 } = {}) {
+  const record = readHostedWireProvenance(provenancePath)
   const fixture = readFileSync(fixturePath)
+  if (createHash('sha256').update(fixture).digest('hex') !== record.fixtureSha256) throw new Error('API_HOSTED_WIRE_CONTRACT_PROVENANCE_INVALID')
+  validateChatDispatch(JSON.parse(fixture.toString('utf8')))
+  verifiedHostedWireContract = record
+  return record
+}
+// Release validation exercises the golden dispatch. Agent startup only consumes
+// its packaged provenance; real incoming messages are still validated individually.
+export function readHostedWireProvenance(provenancePath = resolve(contractRoot, 'api-hosted-wire-v1.provenance.json')) {
   const provenance = JSON.parse(readFileSync(provenancePath, 'utf8'))
-  const digest = createHash('sha256').update(fixture).digest('hex')
   if (provenance.schemaVersion !== 1 || provenance.apiCommit !== API_HOSTED_WIRE_COMMIT ||
       provenance.fixtureFile !== 'api-hosted-wire-v1.json' || provenance.fixtureSha256 !== API_HOSTED_WIRE_SHA256 ||
-      digest !== API_HOSTED_WIRE_SHA256 || provenance.provenanceStatus !== 'API_GENERATED_VERIFIED' ||
+      provenance.provenanceStatus !== 'API_GENERATED_VERIFIED' ||
       provenance.apiSourcePath !== API_HOSTED_WIRE_SOURCE || provenance.generatorClass !== API_HOSTED_WIRE_GENERATOR) {
     throw new Error('API_HOSTED_WIRE_CONTRACT_PROVENANCE_INVALID')
   }
-  const wire = JSON.parse(fixture.toString('utf8'))
-  validateChatDispatch(wire)
-  verifiedHostedWireContract = Object.freeze({
-    apiCommit: provenance.apiCommit, fixtureSha256: digest, provenanceStatus: provenance.provenanceStatus,
+  return Object.freeze({
+    apiCommit: provenance.apiCommit, fixtureSha256: provenance.fixtureSha256, provenanceStatus: provenance.provenanceStatus,
     apiSourcePath: provenance.apiSourcePath, generatorClass: provenance.generatorClass, productionPath: provenance.productionPath, measured: true
   })
-  return verifiedHostedWireContract
 }
 export const hostedWireContractReadback = () => verifiedHostedWireContract
 

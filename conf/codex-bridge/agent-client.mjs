@@ -73,7 +73,7 @@ import {
   managedImageScopeMatches
 } from './managed-image-scope-config.mjs'
 import { emptyManagedChatScopes, loadManagedChatScopes, applyManagedChatScope, withoutRetiredChatSwitches } from './managed-chat-scope-config.mjs'
-import { CHAT_CONTEXT_INSTRUCTIONS, canResumePreEngineInspection, buildContextEnvelope, buildChatDispatchAck, validateChatDispatch, PersistentChatInbox, ChatAckOutbox, FairLaneScheduler, buildThreadKey, chatTaskAuthorityDigest, ThreadBindingStore, prepareChatWorkdir, canonicalSha256, timing, verifyHostedWireContract, hostedWireContractReadback } from './chat-runtime.mjs'
+import { CHAT_CONTEXT_INSTRUCTIONS, canResumePreEngineInspection, buildContextEnvelope, buildChatDispatchAck, validateChatDispatch, PersistentChatInbox, ChatAckOutbox, FairLaneScheduler, buildThreadKey, chatTaskAuthorityDigest, ThreadBindingStore, prepareChatWorkdir, canonicalSha256, timing, verifyHostedWireContract, readHostedWireProvenance, hostedWireContractReadback } from './chat-runtime.mjs'
 import {
   AppServerAdapter, cleanupCodexAppServerSnapshots,
   measureCodexAppServerBinary, measureCodexAppServerBinaryAsync
@@ -5737,7 +5737,7 @@ const createProfileState = (profile, profileConfig = config, { deferNativeStartu
     localImage: { supportedMimeTypes: ['image/png'], toNativeInput: ({ path }) => ({ type: 'localImage', path }) },
     localAudio: { supportedMimeTypes: ['audio/wav'], toNativeInput: ({ path }) => ({ type: 'localAudio', path }) }
   }
-  const hostedWireContract = profile.chatEngine === 'app-server' ? verifyHostedWireContract() : null
+  const hostedWireContract = profile.chatEngine === 'app-server' ? readHostedWireProvenance() : null
   const lanes = new FairLaneScheduler({ chatConcurrency: 1, inspectConcurrency: 1, commandConcurrency: 1, maxQueuedPerLane: 256 })
   const legacyExecutionGate = new SerialExecutionGate()
   const sendAckFn = envelope => sendRaw(bindChatDispatchAckToSession(envelope, profile), profile)
@@ -5768,7 +5768,7 @@ const createProfileState = (profile, profileConfig = config, { deferNativeStartu
     profile,
     sessionStore: profile.runtimeIdentity ? createCodexSessionStore(resolve(profile.runtimeStateRoot, 'codex-session-map.json')) : null,
     runtimeTransport: null,
-    commandAdapterReady: profile.runtimeIdentity ? (() => {
+    commandAdapterReady: !workspaceManager ? false : profile.runtimeIdentity ? (() => {
       const probe = spawnSync(profile.codexBin, ['--version'], { encoding: 'utf8', env: buildRuntimeExecutionEnvironment(profile), timeout: 15000 })
       return probe.status === 0 && /^codex-cli [0-9]+\.[0-9]+\.[0-9]+\s*$/.test(probe.stdout || '')
     })() : true,

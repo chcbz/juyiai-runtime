@@ -441,6 +441,14 @@ test('validator artifact import loads the real engine without invoking its retir
   }
 });
 
+test('release validation rejects a changed golden dispatch; boot reads only packaged provenance', async t => {
+  const f = await validatorImportFixture(t);
+  await writeFile(resolve(f.engine, 'contracts/api-hosted-wire-v1.json'), '{}');
+  assert.throws(f.run, cause => /API_HOSTED_WIRE_CONTRACT_PROVENANCE_INVALID/.test(cause.stderr));
+  const { readHostedWireProvenance } = await import(resolve(f.engine, 'chat-runtime.mjs'));
+  assert.equal(readHostedWireProvenance().provenanceStatus, 'API_GENERATED_VERIFIED');
+});
+
 test('validator artifact import regression reproduces eval ambiguity and keeps direct engine CLI retired', async t => {
   const f = await validatorImportFixture(t);
   const entry = resolve(f.engine, 'agent-client.mjs');
@@ -476,7 +484,9 @@ test('single-artifact units pin local Node and shared host config; shell entry h
   const units = await Promise.all([resolve(repo, 'systemd/cyf-agent-runtime-v1@.service'), resolve(repo, 'conf/cyf-agent-runtime-v1/systemd/cyf-agent-runtime-v1@.service')].map(path => readFile(path, 'utf8')));
   assert.equal(units[0], units[1]);
   assert.match(units[0], /^ExecStart=.*\/node\/bin\/node .*\/runtime\/agent-runtime.mjs run --config .*%i.host.json$/m);
-  assert.match(units[0], /^ExecStartPre=.*\/runtime\/validate.sh --root .* --config .*%i.host.json$/m);
+  assert.doesNotMatch(units[0], /^ExecStartPre=/m);
+  const installer = await readFile(resolve(repo, 'conf/cyf-agent-runtime-v1/install.sh'), 'utf8');
+  for (const root of ['$STAGE', '$TARGET']) assert.ok(installer.includes(`"${root}/runtime/validate.sh" --root "${root}"`));
   assert.equal(units[0].includes('--state-dir'), false); assert.equal(units[0].includes('/usr/bin/env node'), false);
   const shell = await readFile(resolve(repo, 'shell/cyf_agent_runtime_v1_install.sh'), 'utf8');
   assert.equal(/\bsystemctl\b/.test(shell), false); assert.equal(/\b(?:stop|restart|enable)\b/.test(shell), false);
