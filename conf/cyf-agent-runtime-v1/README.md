@@ -568,3 +568,17 @@ self-hosted assets. Reuse existing installation/session identities on upgrade.
 用现有运行用户执行 `node runtime/agent-runtime.mjs inspect-discussion-receipts --config <现用host.json> --subject <完整subjectKey>`。静态主体按 host 配置定位；启用托管时，另核同 host 私有日志：已接管静态主体须与原配置一致，仅动态托管的主体须与已落盘的主体标记和安装 manifest 一致。只读检查不初始化托管控制器，也不接受调用者指定收件目录。仅逐份核对该主体已发现的议事计量原件与持久回执，输出来源总数、已确认、待确认和无法核实数；不加载 provider 环境或执行引擎、不联网、不触发执行、不补写回执。空目录或任一待确认/无法核实均返回2；主体无效、目录缺失或不可安全枚举时失败，不作空目录处理。退出0只表示此次扫描的非空来源均已确认，不表示计量覆盖完整或预算有效。切换前须另证所选配置与全部受影响主体/节点对应、受理暂停且无新增写入，不得把命令当作停机许可。
 
 同一只读命令可加 `--expected-sources <私有JSON文件>`，输入为控制面名册中一个完整的 `devices[i]` 条目（保留 `origin` 和 `manifest`，不能只传 `manifest`）。命令按本机配置和安装清单核对租户、客户端、主体、安装与 host；不据此认定实时会话或代次仍有效。清单须由独立控制面固定，覆盖该主体目录内本轮核对的全部来源，不从设备反推；缺少独立清单时不作完整性结论。命令在同一次逐修订扫描中比对已封口来源身份，不公开ID；`missing`、`unexpected`、待确认或不可核实任一非零都不能通过。重复ID、空清单、主体不符或不安全的清单文件直接失败。即使通过也不代替原派发归属、停止新增与全集证明。
+
+### 部署回归与真实可接单状态
+
+`certify-native-release` 是发布操作，不是服务启动或健康检查命令。用**候选包自带的 Node**、最终候选目录和实际配置，对每个将被接管的静态或已托管主体执行：
+
+```sh
+"$APP/node/bin/node" "$APP/runtime/agent-runtime.mjs" certify-native-release \
+  --config "$HOST_CONFIG" --api-base-url "$API_ORIGIN" --subject "$SUBJECT_KEY"
+```
+
+- 在私有 mount namespace 中把最终 staging 目录映射成正式路径；宿主机路径不变。工具链和材料策略含路径，不能在任意临时路径测证再复制结果。在待发布目录中生成 `codex-bridge/.release-readiness`，逐主体运行全新进程核对声明、材料及计量能力与期望一致，之后封存完整目录清单。保留 staging 实体目录，通过原安装事务在同设备 rename；不在正在服务的程序目录补写新版本证明。部分失败或缺件不发布，不把退出码当作所有可选能力均可用。
+- 证明与主体、安装清单、程序目录、引擎/工具链和能力配置绑定，不是登录凭据。更新配置、二进制或材料策略时需要重新认证。新托管安装走显式 admission，不让正常重启、重连或首单补跑模拟业务；登记一半的安装不算已就绪。
+- 平时保留真实鉴权、WebSocket 注册 ACK、安装与会话边界、落盘状态、实际进程和网络隔离，以及执行前的包/工具完整性检查。`active` 只表示进程已启动。核实可接单需匹配当前 PID/实例的新 ACK、API 侧会话代次、实际能力；生图验收以工具页显示可加载的图片为准。
+- 读 `runtime-channel-timing` 的 `authenticate`、`registered-ready` 区分认证、开连接和注册的耗时。业务首单另计，不与整包回归、离线安装备份或健康轮询周期混算。
