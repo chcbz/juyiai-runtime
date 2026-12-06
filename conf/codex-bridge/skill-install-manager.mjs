@@ -393,11 +393,12 @@ const atomicWriteJson = (targetPath, value, mode = 0o600) => (
   atomicWriteText(targetPath, `${JSON.stringify(value, null, 2)}\n`, mode)
 )
 
-const readDurableBytes = path => {
+const readDurableBytes = (path, maxBytes = null) => {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const before = fstatSync(fd, { bigint: true })
     if (!before.isFile() || before.nlink !== 1n || before.uid !== BigInt(process.geteuid()) || before.mode & 0o022n) throw new SkillInstallError(SKILL_INSTALL_FAILURE.IO_FAILED, 'unsafe durable evidence')
+    if (maxBytes !== null && before.size > BigInt(maxBytes)) throw new SkillInstallError(SKILL_INSTALL_FAILURE.IO_FAILED, 'installed entry exceeds limit')
     const bytes = readFileSync(fd), after = fstatSync(fd, { bigint: true }), current = lstatSync(path, { bigint: true })
     if (before.dev !== current.dev || before.ino !== current.ino || before.size !== BigInt(bytes.length)
         || before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) throw new SkillInstallError(SKILL_INSTALL_FAILURE.IO_FAILED, 'durable evidence changed')
@@ -1239,7 +1240,7 @@ export class SkillInstallManager {
       for (const installation of Object.values(state.installations)) {
         if (installation.target.kind !== 'INSTRUCTION' || installation.instructionSha256) continue
         const row = this._verifiedInstallation(state, installation.target.skillInstallationId)
-        const bytes = readFileSync(resolve(row.packageRoot, 'SKILL.md'), { flag: constants.O_RDONLY | constants.O_NOFOLLOW })
+        const bytes = readDurableBytes(resolve(row.packageRoot, 'SKILL.md'), this.maxEntryBytes)
         installation.instructionSha256 = sha256Hex(bytes); updated++
       }
       if (updated) this._save(state)
@@ -1262,7 +1263,7 @@ export class SkillInstallManager {
     // Only consume the selected instructions, not a ZIP, manifest, or all skill files.
     // Historical installs without this proof must be refreshed by skill management before cutover.
     if (!row.instructionSha256) throw new SkillInstallError(SKILL_INSTALL_FAILURE.CONFLICT, 'instruction metadata needs management refresh')
-    const bytes = readFileSync(resolve(this._packagePath(row.skillInstallationId), 'SKILL.md'), { flag: constants.O_RDONLY | constants.O_NOFOLLOW })
+    const bytes = readDurableBytes(resolve(this._packagePath(row.skillInstallationId), 'SKILL.md'), this.maxEntryBytes)
     if (sha256Hex(bytes) !== row.instructionSha256) throw new SkillInstallError(SKILL_INSTALL_FAILURE.CONFLICT, 'installed instructions changed')
     return bytes.toString('utf8')
   }
