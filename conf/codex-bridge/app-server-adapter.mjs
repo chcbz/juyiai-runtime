@@ -487,12 +487,17 @@ export class AppServerAdapter extends EventEmitter {
     if (this.closed) return Promise.reject(new Error('APP_SERVER_CLOSED'))
     if (this.nativeExecution?.[LOCAL_COMMAND_PROBE] && /^(?:thread|turn)\//.test(method)) return Promise.reject(new Error('LOCAL_COMMAND_PROBE_HAS_NO_MODEL_TURN'))
     const requestId = this.nextId++
-    return new Promise((resolve, reject) => {
+    const timed = ['thread/start', 'thread/resume', 'turn/start'].includes(method)
+    const startedAtMs = timed ? Date.now() : 0, start = timed ? performance.now() : 0
+    const rpc = new Promise((resolve, reject) => {
       // Explicit null is for owned local readiness commands: wait for their result
       // or existing pipe/process/owner shutdown, not an arbitrary RPC deadline.
       const timer = timeoutMs === null ? null : setTimeout(() => { this.pending.delete(requestId); const error = new Error(`APP_SERVER_RPC_TIMEOUT:${method}`); error.code = 'APP_SERVER_RPC_TIMEOUT'; reject(error) }, timeoutMs)
       this.pending.set(requestId, { resolve, reject, method, timer }); this.send({ id: requestId, method, params })
     })
+    if (!timed) return rpc
+    const record = completed => { try { console.info(JSON.stringify({ event:'app-server-rpc-timing', pid:this.child?.pid || null, method, startedAtMs, durationMs:performance.now()-start, completed })) } catch {} }
+    return rpc.then(value => { record(true); return value }, error => { record(false); throw error })
   }
   notify(method, params = {}) { if (!this.closed) this.send({ method, params }) }
   async initialize({ catalogOnly = false, fileAuth = undefined } = {}) {
