@@ -495,7 +495,7 @@ export class AppServerAdapter extends EventEmitter {
     })
   }
   notify(method, params = {}) { if (!this.closed) this.send({ method, params }) }
-  async initialize({ catalogOnly = false, fileAuth = undefined } = {}) {
+  async initialize({ catalogOnly = false, fileAuth = undefined, discoverModels = true } = {}) {
     const timings = []
     const measured = async (phase, operation) => {
       const started = performance.now(); let completed = false
@@ -519,8 +519,9 @@ export class AppServerAdapter extends EventEmitter {
         assertFileAuthConfig(this.readback.config, fileAuth)
       }
       this.readback.account = await measured('account/read', () => this.request('account/read', { refreshToken: false }))
-      // A disposable command-only probe measures shell/files/network, not model availability.
-      if (!this.nativeExecution?.[LOCAL_COMMAND_PROBE]) this.readback.models = await measured('model/list', () => this.request('model/list', {}))
+      // Model discovery is inventory, not turn admission. Only omit it for callers
+      // whose binding does not consume the returned catalog.
+      if (discoverModels && !this.nativeExecution?.[LOCAL_COMMAND_PROBE]) this.readback.models = await measured('model/list', () => this.request('model/list', {}))
       if (fileAuth === undefined) this.readback.config = await measured('config/read', () => this.request('config/read', {}))
       this.readback.tools = await measured('mcpServerStatus/list', () => this.request('mcpServerStatus/list', { detail: 'toolsAndAuthOnly' })).catch(error => ({ unavailable: true, reason: error.code || error.message }))
       return this.readback

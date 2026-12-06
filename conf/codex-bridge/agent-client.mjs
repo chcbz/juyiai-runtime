@@ -4688,7 +4688,7 @@ const appServerReadbackSummary = adapter => {
   return {
     initialized: Boolean(readback.initialize),
     accountType: readback.account?.account?.type || readback.account?.type || 'unknown',
-    modelCount: models.length,
+    ...(readback.models === null ? {} : { modelCount: models.length }),
     toolCount: tools.length,
     configDigest: canonicalSha256(readback.config || {}),
     toolCatalogDigest: canonicalSha256(readback.tools || {}),

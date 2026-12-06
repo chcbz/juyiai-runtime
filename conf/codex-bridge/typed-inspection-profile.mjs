@@ -118,7 +118,8 @@ export class TypedInspectionProfileRuntime extends IsolatedEngineProfileRuntime 
       slot.adapter = await this._spawnAdapter({ inputDirectory:slot.inputs, engineState:slot.state, schemaMeasurement:schema,
         networkMode:'provider-restricted', proxyUrl:slot.egress.proxyUrl }); checkActive()
       await slot.egress.bindOwner(slot.adapter.child, this.bwrap); await slot.egress.attach(); checkActive()
-      await this._initializeAndSeal(slot.adapter); checkActive()
+      // This conversation binds its model via its staged config digest.
+      await this._initializeAndSeal(slot.adapter, { discoverModels:false }); checkActive()
       if (!emptyMcpCatalog(slot.adapter.readback.tools)) fail('TYPED_INSPECTION_NATIVE_MCP_CATALOG_NOT_EMPTY')
     })()
     try { await slot.start; checkActive() }

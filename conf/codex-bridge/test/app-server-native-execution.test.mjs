@@ -285,3 +285,16 @@ test('only command-only local probes omit model discovery; they cannot start or 
     } finally { f.adapter.close() }
   }
 })
+
+for (const mode of ['conversation', 'native']) test(`${mode} can start its bound turn without requesting model inventory`, async () => {
+  const f = fixture(mode === 'native' ? execution() : null)
+  try {
+    const readback = await f.adapter.initialize({ discoverModels:false })
+    assert.equal(readback.models, null)
+    assert.deepEqual(f.sent.map(frame => frame.method), ['initialize', 'initialized', 'account/read', 'config/read', 'mcpServerStatus/list'])
+    await f.adapter.startOrResumeThread(null,{cwd:mode === 'native' ? '/execution' : '/chat',model:'bound-model'})
+    const running = start(f); await tick(); completed(f)
+    assert.equal((await running).finishReason,'completed')
+    assert.equal(f.sent.filter(frame => frame.method === 'model/list').length,0)
+  } finally { f.adapter.close() }
+})

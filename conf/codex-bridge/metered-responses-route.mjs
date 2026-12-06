@@ -63,40 +63,49 @@ export class MeteredResponsesRoute {
     const aborted = new AbortController(), abort = () => aborted.abort()
     res.once('close', abort); signal.addEventListener('abort', abort, {once:true})
     const active = () => { if (!this.#temporary || signal.aborted || aborted.signal.aborted || res.destroyed) throw Error('METERED_ROUTE_CLOSED') }
-    let transport
+    const started = performance.now(), offsets = {}
+    const mark = phase => { offsets[phase] = Math.round(performance.now() - started) }
+    let transport, attemptId
     try {
       active(); await assertOwner(); active()
       const key = this.#key()
       if (typeof key !== 'string' || !key || /[^\x21-\x7e]/.test(key) || key === this.#temporary) throw Error('METERED_ROUTE_CREDENTIAL_INVALID')
       transport = await prepareTransport(this.#upstream, this.#ca, aborted.signal, connectTimeoutMs)
       active(); await assertOwner(); active()
+      mark('transportReady')
       if (transport.socket.destroyed) throw Error('METERED_TRANSPORT_CLOSED')
-      await this.#capture.dispatch(async (_request, finish) => {
+      await this.#capture.dispatch(async (request, finish) => {
+        attemptId = request?.attemptId; mark('admitted')
         const scope=requestCostScope(req.readableHighWaterMark,this.#localArtifactCall,this.#localCodeMode);let observer, ended=false, uploaded=false
         try {
           active()
           const upstream = httpsRequest(this.#upstream, { method:'POST', agent:transport.agent, signal:aborted.signal,
             headers:{Authorization:`Bearer ${key}`, 'Content-Type':'application/json','Accept':'text/event-stream, application/json', 'Accept-Encoding':'identity'} })
+          upstream.once('finish', () => mark('uploadFinished'))
           const response = new Promise((resolve,reject)=>{upstream.once('response',resolve);upstream.once('error',reject);
             upstream.once('upgrade',(_res,socket)=>{socket.destroy();reject(Error('METERED_UPGRADE_REJECTED'))})})
           // Both streams use native backpressure. Do not finish uploading before reading a possible early response.
           await Promise.all([pipeline(req,async function* (source){for await(const bytes of source){scope.push(bytes);yield bytes}uploaded=true},upstream),response.then(async incoming=>{
+            mark('responseHeaders')
             const status=incoming.statusCode
             if ((status >= 300 && status < 400) || incoming.headers['content-encoding'] && incoming.headers['content-encoding'] !== 'identity') {
               incoming.destroy(); deny(res,502); return
             }
             res.writeHead(status, {'Content-Type':incoming.headers['content-type'] || 'application/octet-stream','Cache-Control':'no-store'})
             observer=observeResponse(incoming.headers['content-type'],status,incoming.readableHighWaterMark,this.#capture.textTokenProtocol)
-            await pipeline(incoming,async function* (source){ for await(const bytes of source){observer.push(bytes);yield bytes} ended=true },res)
+            await pipeline(incoming,async function* (source){ for await(const bytes of source){if (offsets.firstBodyByte === undefined) mark('firstBodyByte');observer.push(bytes);yield bytes} ended=true },res)
           })])
         } finally {
           // A lost observation must not trigger a model retry after a completed business stream.
           const evidence=observer?.finish(ended) ?? {providerResponseId:null,reportedUsage:null,measuredQuantities:null,actualBillingIdentity:null,reasonCodes:['NO_RESPONSE_EVIDENCE']}
           const reasons=scope.finish(uploaded)
           if(reasons.length){evidence.measuredQuantities=null;evidence.reasonCodes.push(...reasons)}
-          await finish(evidence)
+          mark('streamFinished'); await finish(evidence)
         }
       })
-    } catch { deny(res,502) } finally { transport?.socket.destroy(); transport?.agent.destroy(); abort(); res.off('close',abort); signal.removeEventListener('abort',abort) }
+    } catch { deny(res,502) } finally { transport?.socket.destroy(); transport?.agent.destroy(); abort(); res.off('close',abort); signal.removeEventListener('abort',abort)
+      // Offsets may overlap (an early response before upload completes). No body, headers or URL.
+      if (attemptId) try { mark('closed'); console.info(JSON.stringify({event:'metered-model-request-timing',atMs:Date.now(),attemptId,offsets})) } catch {}
+    }
   }
 }
