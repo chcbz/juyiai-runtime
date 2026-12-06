@@ -673,7 +673,7 @@ test('discussion adapters never share an engine or cross a pending source waterm
 
 
 test('discussion cost configuration is independently measured and shared between lifecycle and launch', () => {
-  const h='a'.repeat(64), schema={measured:true,cliVersion:'0.167.0',binarySha256:h}
+  const h='a'.repeat(64), schema={measured:true,cliVersion:'0.174.0',binarySha256:h}
   const runtime=Object.create(TypedInspectionProfileRuntime.prototype)
   runtime.profile={typedInspectionProviderNetwork:'restricted-proxy',typedInspectionProviderId:'provider',
     typedInspectionProviderBaseUrl:'https://provider.invalid/v1',chatModel:'model',chatReasoningEffort:'low',typedInspectionSupportedInputs:[]}

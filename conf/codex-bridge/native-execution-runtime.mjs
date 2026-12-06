@@ -39,8 +39,8 @@ const nativeMeteringRoute = (profile, schema, localArtifactOnly, childRouteSha25
   const channelNamespace = meteredProviderNamespace(profile.typedInspectionProviderId, profile.typedInspectionProviderBaseUrl)
   const engineVersion = /^\d+\.\d+\.\d+$/.test(schema.cliVersion) ? `codex-cli-${schema.cliVersion}` : 'unknown'
   // Local tool dispatch is known here; actual uploaded shapes and response usage are checked per request.
-  const coveragePolicyVersion = localArtifactOnly === true && engineVersion === 'codex-cli-0.167.0'
-    && new URL(profile.typedInspectionProviderBaseUrl).protocol === 'https:' ? 'NATIVE_LOCAL_ARTIFACT_TEXT_V1' : typeof childRouteSha256 === 'string' && engineVersion === 'codex-cli-0.167.0' && new URL(profile.typedInspectionProviderBaseUrl).protocol === 'https:' ? 'NATIVE_PINNED_IMAGE_V1' : 'NATIVE_EXECUTION_UNVERIFIED_V1'
+  const coveragePolicyVersion = localArtifactOnly === true
+    && new URL(profile.typedInspectionProviderBaseUrl).protocol === 'https:' ? 'NATIVE_LOCAL_ARTIFACT_TEXT_V1' : typeof childRouteSha256 === 'string' && new URL(profile.typedInspectionProviderBaseUrl).protocol === 'https:' ? 'NATIVE_PINNED_IMAGE_V1' : 'NATIVE_EXECUTION_UNVERIFIED_V1'
   return { channelNamespace, engineVersion, coveragePolicyVersion }
 }
 

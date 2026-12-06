@@ -48,7 +48,7 @@ async function auditSubject(parent,{executionId,runId,snapshotDigest},assertStop
     yes(skillId(sourceId)&&so.sourceId===sourceId&&so.epoch===epoch&&so.parentSourceRecordId===null&&so.previousEpochSourceRecordId===previous)
     previous=source.recordId
     const imageSource=image && skillId(image.model) && skillSha(image.childRouteSha256) && plan.observation.dispatchGroup?.routeSha256===skillDigest(['NATIVE_COMPOSITE_ROUTE_V1',so.channelNamespace,image.model,image.childRouteSha256])
-    if((!imageSource&&!['TEXT_MODEL_ONLY_V1','NATIVE_LOCAL_ARTIFACT_TEXT_V1','TASK_DISCUSSION_TEXT_V1'].includes(plan.observation.coveragePolicyVersion))||plan.observation.engineVersion!=='codex-cli-0.167.0'||so.adapterVersion!=='RESPONSES_TEXT_TOKENS_V1'||so.sourceKind!=='METERED_HTTP_RESPONSES_V1')reasons.add('UNSUPPORTED_COST_SOURCE')
+    if((!imageSource&&!['TEXT_MODEL_ONLY_V1','NATIVE_LOCAL_ARTIFACT_TEXT_V1','TASK_DISCUSSION_TEXT_V1'].includes(plan.observation.coveragePolicyVersion))||so.adapterVersion!=='RESPONSES_TEXT_TOKENS_V1'||so.sourceKind!=='METERED_HTTP_RESPONSES_V1')reasons.add('UNSUPPORTED_COST_SOURCE')
     latest.set(source.recordId,tuple(source))
     let high=0n
     for(const name of names){let m

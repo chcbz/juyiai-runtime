@@ -58,7 +58,7 @@ export class TypedInspectionProfileRuntime extends IsolatedEngineProfileRuntime 
     const profile=this.profile, measured=this.measurement, original=this.nativeReadback?.schema
     if(this.disposed || usesChatFiles(profile) || profile.typedInspectionProviderNetwork!=='restricted-proxy'
         || measured?.measured!==true || !measured.providerExecutionNetworkAttestation || !measured.providerSystemProxyEnabled
-        || !schema?.measured || schema.cliVersion!=='0.167.0' || !/^[a-f0-9]{64}$/.test(schema.binarySha256||'')
+        || !schema?.measured || !/^[a-f0-9]{64}$/.test(schema.binarySha256||'')
         || schema.binarySha256!==original?.binarySha256 || !emptyMcpCatalog(this.nativeReadback?.tools)
         || !DIGEST.test(measured.binding?.enginePolicyDigest||'') || !DIGEST.test(measured.binding?.toolPolicyDigest||''))return null
     const model=profile.chatModel||profile.codexModel

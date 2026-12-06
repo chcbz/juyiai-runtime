@@ -66,7 +66,7 @@ import { connect } from 'node:net'
 import { execFileSync } from 'node:child_process'
 
 test('restricted metered listener: authenticated POST only, durable before upstream HTTP, no model CONNECT or redirects', {timeout:15000}, async t=>{
-  const {capture,dir,read}=await openRoot(t,{engineVersion:'codex-cli-0.167.0',adapterVersion:'RESPONSES_TEXT_TOKENS_V1',coveragePolicyVersion:'TEXT_MODEL_ONLY_V1'})
+  const {capture,dir,read}=await openRoot(t,{engineVersion:'codex-cli-0.174.0',adapterVersion:'RESPONSES_TEXT_TOKENS_V1',coveragePolicyVersion:'TEXT_MODEL_ONLY_V1'})
   const tlsDir=await mkdtemp(join(tmpdir(),'fake-provider-'));t.after(()=>rm(tlsDir,{force:true,recursive:true}))
   const certPath=join(tlsDir,'cert'),keyPath=join(tlsDir,'key')
   execFileSync('/usr/bin/openssl',['req','-x509','-newkey','rsa:2048','-nodes','-keyout',keyPath,'-out',certPath,'-days','1','-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1'],{stdio:'ignore'})
