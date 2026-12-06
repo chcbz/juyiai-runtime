@@ -324,3 +324,14 @@ for(const type of ['collabAgentToolCall','subAgentActivity','webSearch','imageGe
     }
     await runNativeExecution(f.request)
   })
+for (const [scope, count, usageMode, direct] of [['PRIVATE',1,null,true],['TASK',1,null,true],['TASK',0,null,false],['TASK',2,null,false],['TASK',1,'RESPONSE_V2',false]]) {
+  test(`selected skill reading policy: ${scope}/${count}/${usageMode}`, async t => {
+    const f=fixture(t); f.command.scope={kind:scope}; f.command.usageMode=usageMode
+    f.request.entries=Array.from({length:count},(_,i)=>({descriptor:{skillKey:`skill${i}`,packageRoot:`/fixture/${i}`,packageTreeDigest:'a'.repeat(64)}}))
+    const run=f.adapter.runTurn; f.adapter.runTurn=async opts=>{
+      assert.equal(opts.policy.developerInstructions.includes('Do not call a tool merely to reread'),direct)
+      assert.equal(opts.input.some(i=>i.type==='skill'),direct)
+      return run(opts)
+    }; await runNativeExecution(f.request)
+  })
+}
