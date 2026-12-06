@@ -50,7 +50,7 @@ export class TypedInspectionProfileRuntime extends IsolatedEngineProfileRuntime 
     const markerPath = stateMarker(directory, { schemaVersion: 1, conversationKey })
     return { directory, conversationDirectory: directory, conversationKey, markerPath,
       sandboxStatePath: directory, chatWorkdir: ensurePrivateDirectory(resolve(directory, 'chat')),
-      ...stageCodexHome(this.profile, directory, { meteredDiscussion: Boolean(meteredEgress), meteredEgress }) }
+      ...stageCodexHome(this.profile, directory, { modelCatalog: this.nativeModelCatalog, meteredDiscussion: Boolean(meteredEgress), meteredEgress }) }
   }
   // Lifecycle measurement and actual launch use the same local policy, never server expectations.
   discussionCostConfiguration(schema = this.releaseSchema || this.nativeReadback?.schema) {

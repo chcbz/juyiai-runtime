@@ -5,7 +5,7 @@ import { initializeNativeToolchain } from './native-document-toolchain.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, closeSync, constants, copyFileSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { dirname, resolve, sep } from 'node:path'
+import { basename, dirname, resolve, sep } from 'node:path'
 
 import { AppServerAdapter, measureCodexAppServerBinaryAsync, verifySpawnedAppServerExecutableTree } from './app-server-adapter.mjs'
 import { canonicalSha256 } from './chat-runtime.mjs'
@@ -164,8 +164,12 @@ const stageCodexHome = (profile, stateRoot, { nativeExecution = false, meteredDi
   if (meteredDiscussion && (nativeExecution || !meteredEgress || usesChatFiles(profile) || profile.typedInspectionProviderNetwork !== 'restricted-proxy')) fail('METERED_PROVIDER_CONFIG_INVALID')
   if (meteredEgress && (!(nativeExecution || meteredDiscussion) || !meteredEgress.meteredRoute || !profile.typedInspectionProviderId)) fail('METERED_PROVIDER_CONFIG_INVALID')
   const meteredBaseUrl = meteredEgress ? `${meteredEgress.proxyUrl}/v1` : null
-  const modelCatalogPath = nativeExecution && modelCatalog ? stateMarker(codexHome, JSON.parse(modelCatalog.text), 'model-catalog.json') : null
-  const readOnlyConfig = (modelCatalogPath ? 'model_catalog_json = "/state/codex-home/model-catalog.json"\n' : '') + buildTypedInspectionCodexConfig(nativeExecution ? { ...profile, typedInspectionSupportedInputs: [] } : profile, meteredBaseUrl)
+  // A fresh app-server reads the catalogue before its first thread. Mount the
+  // same operator-owned snapshot at a stable sandbox path for both lifecycles.
+  const catalogName = !nativeExecution && modelCatalog ? `model-catalog-${modelCatalog.sha256}.json` : 'model-catalog.json'
+  const modelCatalogPath = modelCatalog ? stateMarker(codexHome, JSON.parse(modelCatalog.text), catalogName) : null
+  const catalogConfig = modelCatalogPath ? `model_catalog_json = "/state/codex-home/${catalogName}"\n` : ''
+  const readOnlyConfig = catalogConfig + buildTypedInspectionCodexConfig(nativeExecution ? { ...profile, typedInspectionSupportedInputs: [] } : profile, meteredBaseUrl)
   const config = nativeExecution ? buildNativeExecutionCodexConfig(readOnlyConfig, { webSearch }) : readOnlyConfig
   const configPath = resolve(codexHome, 'config.toml'); const temporary = `${configPath}.${process.pid}.${randomUUID()}.tmp`
   writeFileSync(temporary, config, { mode: 0o600, flag: 'wx' }); chmodSync(temporary, 0o600)
@@ -173,7 +177,7 @@ const stageCodexHome = (profile, stateRoot, { nativeExecution = false, meteredDi
   renameSync(temporary, configPath); fsyncDirectory(codexHome)
   const bytes = meteredEgress ? Buffer.from(JSON.stringify({ auth_mode:'apikey', OPENAI_API_KEY:meteredEgress.meteredRoute.sandboxToken() })) : readModelAuthFile(profile.codexHome).bytes
   stageCredentialBytes(bytes, resolve(codexHome, 'auth.json'))
-  return { codexHome, modelCatalogPath, meteredBaseUrl, ...(meteredDiscussion ? { memoryConfigDigest: `sha256:${sha256(Buffer.from(buildTypedInspectionCodexConfig(profile)))}` } : {}), authPath: resolve(codexHome, 'auth.json'), configDigest: `sha256:${sha256(Buffer.from(config))}` }
+  return { codexHome, modelCatalogPath, meteredBaseUrl, ...(meteredDiscussion ? { memoryConfigDigest: `sha256:${sha256(Buffer.from(catalogConfig + buildTypedInspectionCodexConfig(profile)))}` } : {}), authPath: resolve(codexHome, 'auth.json'), configDigest: `sha256:${sha256(Buffer.from(config))}` }
 }
 const engineStateBinding = value => {
   const keys = ['schemaVersion', 'requestKey', 'authorizationId', 'manifestDigest', 'requestId', 'turnId', 'inputPolicyDigest']
@@ -213,11 +217,12 @@ const verifyBwrapIdentity = identity => {
   if (!lexical.isFile() || lexical.isSymbolicLink() || String(lexical.dev) !== identity.dev || String(lexical.ino) !== identity.ino || String(lexical.size) !== identity.size || `sha256:${sha256(readFileSync(identity.path))}` !== identity.sha256) fail('TYPED_INSPECTION_BWRAP_IDENTITY_DRIFT')
 }
 const snapshotDirectory = measurement => dirname(dirname(measurement.snapshotPath))
-const sandboxArgs = ({ snapshot, stateRoot, stateMountPath = '/state', chatWorkdir = '/inputs', inputDirectory, networkMode, proxyUrl = '', meteredBaseUrl = null, caTrust = null, nativeView = null, chatToolchain = null }) => {
+const sandboxArgs = ({ snapshot, stateRoot, stateMountPath = '/state', chatWorkdir = '/inputs', inputDirectory, networkMode, proxyUrl = '', meteredBaseUrl = null, caTrust = null, nativeView = null, chatToolchain = null, modelCatalogPath = null }) => {
   const args = ['--unshare-all']
   args.push('--die-with-parent', '--new-session', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
     '--dir', '/runtime', '--ro-bind', snapshot, '/runtime', '--dir', '/inputs', '--ro-bind', inputDirectory, '/inputs')
   if (!nativeView) args.push('--dir', stateMountPath, '--bind', stateRoot, stateMountPath)
+  if (!nativeView && modelCatalogPath) args.push('--ro-bind', modelCatalogPath, `/state/codex-home/${basename(modelCatalogPath)}`)
   if (networkMode === 'provider-restricted') {
     if (!caTrust) fail('TYPED_INSPECTION_CA_SOURCE_REQUIRED')
     verifyStagedCaTrust(caTrust); args.push('--dir', '/trust', '--ro-bind', caTrust.directory, '/trust')
@@ -333,7 +338,7 @@ export class IsolatedEngineProfileRuntime {
     const root = ensurePrivateDirectory(resolve(this.stateRoot, 'measurement'))
     const directory = ensurePrivateDirectory(mkdtempSync(resolve(root, `.${label}-`)))
     return { directory, sandboxStatePath: directory, chatWorkdir: ensurePrivateDirectory(resolve(directory, 'chat')),
-      markerPath: null, created: true, bindingDigest: null, ...stageCodexHome(this.profile, directory) }
+      markerPath: null, created: true, bindingDigest: null, ...stageCodexHome(this.profile, directory, { modelCatalog: this.nativeModelCatalog }) }
   }
   _prepareRequestState(rawBinding, { requireExistingState = false, nativeExecution = false, nativeBinding = null, meteredEgress = null, conversationKey = null } = {}) {
     if (conversationKey !== null && (nativeExecution || !/^sha256:[a-f0-9]{64}$/.test(conversationKey))) fail('TYPED_INSPECTION_ENGINE_STATE_BINDING_INVALID')
@@ -359,7 +364,7 @@ export class IsolatedEngineProfileRuntime {
     } else if (existsSync(resolve(directory, 'conversation-binding.json'))) fail('TYPED_INSPECTION_ENGINE_STATE_BINDING_CONFLICT')
     // Request receipts own directory; the separately owned Home survives ACK cleanup.
     return { ...(conversationState || { conversationDirectory: null, sandboxStatePath: '/state', chatWorkdir: '/inputs',
-      ...stageCodexHome(this.profile, directory, { nativeExecution, meteredEgress, webSearch: nativeBinding?.webSearch, modelCatalog: nativeExecution ? this.nativeModelCatalog : null }) }),
+      ...stageCodexHome(this.profile, directory, { nativeExecution, meteredEgress, webSearch: nativeBinding?.webSearch, modelCatalog: this.nativeModelCatalog }) }),
       directory, markerPath, created, bindingDigest, binding, conversationKey }
   }
 
@@ -378,7 +383,7 @@ export class IsolatedEngineProfileRuntime {
     const stateDirectory = engineState.conversationDirectory || engineState.directory
     if (!within(this.stateRoot, stateDirectory) || realpathSync(stateDirectory) !== stateDirectory) fail('TYPED_INSPECTION_ENGINE_STATE_BINDING_INVALID')
     const args = sandboxArgs({ snapshot: snapshotDirectory(schemaMeasurement), stateRoot: stateDirectory,
-      stateMountPath: engineState.sandboxStatePath || '/state', chatWorkdir: engineState.chatWorkdir || '/inputs', inputDirectory: input, networkMode, proxyUrl, meteredBaseUrl: engineState.meteredBaseUrl, caTrust: this.providerCaTrust, nativeView, chatToolchain: !nativeView && usesChatFiles(this.profile) ? this.nativeToolchain : null })
+      modelCatalogPath: engineState.modelCatalogPath, stateMountPath: engineState.sandboxStatePath || '/state', chatWorkdir: engineState.chatWorkdir || '/inputs', inputDirectory: input, networkMode, proxyUrl, meteredBaseUrl: engineState.meteredBaseUrl, caTrust: this.providerCaTrust, nativeView, chatToolchain: !nativeView && usesChatFiles(this.profile) ? this.nativeToolchain : null })
     const spawnWrapped = (_binary, commandArgs, options) => {
       verifyBwrapIdentity(this.bwrap)
       if (nativeView) {

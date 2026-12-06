@@ -415,7 +415,7 @@ local-script解释器从整文件同步读取改为1MiB缓冲异步SHA，每次�
 - 普通技能安装不授予外网检索。现有`skillExecutionConfigFile`按实际安装ID配置`webSearch: "live"`（可与`configuration: {}`、`networkOrigins: []`配合）。缺省/disabled不启用；仅API已授权、选入当前SCRIPT执行的安装配置生效。本地文件/只读inspection不启用。
 - `webSearch`是模型服务侧检索，不是本机浏览器网络访问；远端检索站点不受本机CONNECT的networkOrigins限制。不要把内部资料或密钥作为搜索词。技能指令不能替代该边界。
 - 需要自定义模型能力目录的连接，在Agent profile明确指定`nativeModelCatalogPath`，指向运营者维护的常规JSON文件。文件由root/运行用户所有，不得组/全局可写，不含凭据或用户材料。目录内容须与实际模型/服务相符；声明supports_search_tool不等于服务已验收。不要自动复制其他账号完整HOME/config。
-- Runtime初始化读取一次目录快照；每次原生执行将其固定到隔离Home的`model-catalog.json`并只读挂载，在app-server启动前配置model_catalog_json。目录摘要进入执行绑定；更换目录的新Runtime不得恢复旧摘要执行。配置在thread/start时才补入，不能代替启动时加载模型目录。
+- Runtime初始化读取一次目录快照；前置对话、事项讨论及只读请求也在 app-server 启动前配置同一快照，只读挂载；无需访问网关刷新模型列表。未配置时保留引擎默认行为。由部署者将 `nativeModelCatalogPath` 指向本地 Codex 正在维护且包含 Agent 所选模型的目录，而非另存一份过期目录。每次原生执行将其固定到隔离Home的`model-catalog.json`并只读挂载，在app-server启动前配置model_catalog_json。目录摘要进入执行绑定；更换目录的新Runtime不得恢复旧摘要执行。配置在thread/start时才补入，不能代替启动时加载模型目录。
 - 既有模型选择不变，不自动改用目录默认模型。运营者应只配置本环境获准模型，目录不安装到技能包。安装成功、模型工具广告、真实检索和新闻时效验证分别记录。
 
 2026-11-02定向探针证实：仅web_search=live时模型回复无搜索；在启动时加载匹配目录后真实请求出现web_search/external_web_access=true，实际模型产生webSearch记录。该探针不是生产部署或完整最新新闻验收。详细候选/限制见CYF `specs/juyiting-skill-execution/reusable-packages-20261102.md`。

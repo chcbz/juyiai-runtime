@@ -727,3 +727,16 @@ test('metered bootstrap on a new Runtime accepts the API attempt without inventi
   assert.equal(inbox.listRecovery().length,0)
   await opened.close(); await runtime.dispose()
 })
+
+// Both request and persistent conversation Homes must configure discovery before spawn.
+test('isolated conversation and request use the configured local model catalog without importing the host Home', t => {
+  const { runtime, binding, conversationKey } = conversationStateFixture(t)
+  const text = JSON.stringify({models:[{slug:'fixture'}]})
+  runtime.nativeModelCatalog = {text, sha256:createHash('sha256').update(text).digest('hex')}
+  for (const state of [runtime._prepareConversationState(conversationKey), runtime._prepareRequestState(binding('catalog'))]) {
+    const name = `model-catalog-${runtime.nativeModelCatalog.sha256}.json`
+    assert.equal(state.modelCatalogPath, resolve(state.codexHome, name))
+    assert.deepEqual(JSON.parse(readFileSync(state.modelCatalogPath)), JSON.parse(text))
+    assert.ok(readFileSync(resolve(state.codexHome, 'config.toml'), 'utf8').startsWith(`model_catalog_json = "/state/codex-home/${name}"\n`))
+  }
+})
