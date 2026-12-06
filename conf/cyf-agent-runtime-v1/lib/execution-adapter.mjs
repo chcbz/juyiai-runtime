@@ -291,6 +291,10 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
                     .some(key => frame[key] !== session[key])) {
                 logger('runtime-frame-rejected', { code: 'RUNTIME_WORK_HINT_INVALID' }); return;
               }
+              const receivedAtMs = Date.now();
+              if (typeof frame.messageId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(frame.messageId)) {
+                try { logger('native-work-received', { messageId: frame.messageId, receivedAtMs }); } catch {}
+              }
               executor.nativeWorkAvailable?.();
               return;
             }

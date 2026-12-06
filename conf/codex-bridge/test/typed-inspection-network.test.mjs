@@ -338,3 +338,26 @@ for (const status of [0, 1]) test(`early stdin EPIPE keeps failed command diagno
     else assert.deepEqual(await pending, { status, signal: null, stdout: '', stderr: 'namespace admission failed' })
   } finally { await egress.dispose() }
 })
+
+test('slow readback isolates the wait; fast errors stay quiet and neither error is swallowed', async t => {
+  const logs = []
+  t.mock.method(console, 'info', line => logs.push(JSON.parse(line)))
+  const e = egressFor(inspector())
+  e.hostCanary = { reachable: true }; e.server = {}; e.canaryServer = {}
+  e._assertOwner = async () => ({ holder: { pid: 201 } })
+  let slow = false
+  const original = new Error('private fixture')
+  e._nsenter = async (_pid, _args, { stage }) => {
+    if (!stage) return { status: 0 }
+    stage('childWait')
+    if (slow) await new Promise(resolve => setTimeout(resolve, 525))
+    throw original
+  }
+  await assert.rejects(e.attach(), err => err === original)
+  assert.equal(logs.length, 0)
+  slow = true
+  await assert.rejects(e.attach(), err => err === original)
+  assert.equal(logs.length, 1); assert.equal(logs[0].event, 'native-rules-readback-slow')
+  assert.equal(logs[0].ok, false); assert.ok(logs[0].stages.childWait > 500)
+  assert.ok(!JSON.stringify(logs).includes(original.message))
+})

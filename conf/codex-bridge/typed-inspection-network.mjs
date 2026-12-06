@@ -303,12 +303,13 @@ export class RestrictedProviderEgress {
     }
   }
   get proxyUrl() { if (!this.port) fail('TYPED_INSPECTION_EGRESS_NOT_STARTED'); return `http://10.0.2.2:${this.port}` }
-  async _nsenter(pid, args, { input = null, signal = this.lifecycle.signal } = {}) {
-    cancelled(signal); await this._assertOwner(); cancelled(signal)
+  async _nsenter(pid, args, { input = null, signal = this.lifecycle.signal, stage } = {}) {
+    stage?.('ownerBefore'); cancelled(signal); await this._assertOwner(); cancelled(signal)
+    stage?.('spawn')
     const command = ownedNamespaceCommand(pid, args, { pythonBin: this.pythonBin, nsenterBin: this.nsenterBin })
     const child = this.spawnFn(command.executable, command.args, { stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: '' } })
-    const result = await collectChild(child, signal, input)
-    await this._assertOwner(); cancelled(signal); return result
+    stage?.('childWait'); const result = await collectChild(child, signal, input)
+    stage?.('ownerAfter'); await this._assertOwner(); cancelled(signal); return result
   }
   async attach({ signal = this.lifecycle.signal } = {}) {
     if (!this.server || !this.canaryServer || !this.hostCanary?.reachable) fail('TYPED_INSPECTION_EGRESS_ATTACH_INVALID')
@@ -323,9 +324,24 @@ export class RestrictedProviderEgress {
     const applied = await this._nsenter(pid, [this.nftBin, '-f', '-'], { input: rules, signal })
     if (applied.status !== 0) fail('TYPED_INSPECTION_EGRESS_NFT_FAILED', applied.stderr || 'nft failed')
     mark('rules-install')
-    const listed = await this._nsenter(pid, [this.nftBin, 'list', 'table', 'inet', 'cyf_typed_inspection'], { signal })
-    if (listed.status !== 0) fail('TYPED_INSPECTION_EGRESS_NFT_READBACK_FAILED', listed.stderr || 'nft readback failed')
-    const ruleReadback = verifyRestrictedNftReadback(listed.stdout, this.port, this.canaryPort)
+    const readStart = performance.now(), readAtMs = Date.now(), stages = {}
+    let last = readStart, phase, ruleReadback
+    const stage = next => {
+      const now = performance.now()
+      if (phase) stages[phase] = Math.round((now-last)*100)/100
+      phase = next; last = now
+    }
+    try {
+      const listed = await this._nsenter(pid, [this.nftBin, 'list', 'table', 'inet', 'cyf_typed_inspection'], { signal, stage })
+      stage('verify')
+      if (listed.status !== 0) fail('TYPED_INSPECTION_EGRESS_NFT_READBACK_FAILED', listed.stderr || 'nft readback failed')
+      ruleReadback = verifyRestrictedNftReadback(listed.stdout, this.port, this.canaryPort)
+    } finally {
+      stage(null)
+      if (last-readStart > 500) {
+        try { console.info(JSON.stringify({ event: 'native-rules-readback-slow', pid, readAtMs, durationMs: last-readStart, ok: !!ruleReadback, stages })) } catch {}
+      }
+    }
     // _nsenter readback already checked ownership; no async gap here.
     mark('rules-readback')
     const slirpCommand = isolatedSlirpCommand(this.slirpBin, pid, { pythonBin: this.pythonBin, nsenterBin: this.nsenterBin })

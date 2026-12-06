@@ -119,7 +119,9 @@ export class SkillConversationLane extends SkillUsageDelivery {
     this.active = true
     try {
       this.discoveryHasMore = false
+      const requestedAtMs = Date.now(), started = performance.now()
       const page = discover ? await this.request(`${BASE}/commands`, 'GET') : { items: [] }
+      const returnedAtMs = Date.now(), requestMs = performance.now() - started
       if (!object(page) || !Array.isArray(page.items) || page.items.length > 16) fail('SKILL_INBOX_INVALID')
       const commands = new Map(this.pendingCommands().map(command => [command.executionId, command]))
       const inboxErrors = []
@@ -136,6 +138,9 @@ export class SkillConversationLane extends SkillUsageDelivery {
         const previous = commands.get(command.executionId)
         if (previous && skillDigest(previous) !== skillDigest(command)) fail('SKILL_STORE_IDENTITY_CONFLICT')
         commands.set(command.executionId, command)
+        if (/^pwe_[0-9a-f]{60}$/.test(command.executionId)) {
+          try { console.info(JSON.stringify({ event: 'native-work-discovered', executionId: command.executionId, requestedAtMs, returnedAtMs, requestMs })) } catch {}
+        }
       }
       // Scheduling only: never an execution admission or a terminal failure.
       for (const id of this.unknownRetries.keys()) if (!commands.has(id)) this.unknownRetries.delete(id)
