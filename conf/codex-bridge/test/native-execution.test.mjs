@@ -331,6 +331,7 @@ for (const [scope, count, usageMode, direct] of [['PRIVATE',1,null,true],['TASK'
     const run=f.adapter.runTurn; f.adapter.runTurn=async opts=>{
       assert.equal(opts.policy.developerInstructions.includes('Do not call a tool merely to reread'),direct)
       assert.equal(opts.input.some(i=>i.type==='skill'),direct)
+      assert.equal(opts.policy.developerInstructions.includes('Do not submit on pending, failed, ambiguous or unchecked output'),direct)
       return run(opts)
     }; await runNativeExecution(f.request)
   })
