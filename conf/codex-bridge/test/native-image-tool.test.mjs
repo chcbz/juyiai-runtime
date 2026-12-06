@@ -1,3 +1,5 @@
+import { bindInstalledCapability } from '../native-installed-capability.mjs'
+import { imageCapability } from '../native-image-adapter.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -11,11 +13,11 @@ import { checkPng, makePng, offlinePackage } from '../../skills/image-process/te
 
 const png = readFileSync(new URL('./fixtures/native-edit-input.png', import.meta.url))
 const hash = 'a'.repeat(64), apiOrigin = 'https://api.example', agentId = 'agent1'
-function fixture(t, kind = 'TASK', operation = 'generate', mountPinnedSkill = false, metered = false) {
+function fixture(t, kind = 'TASK', operation = 'generate', mountPinnedSkill = false, metered = false, skillKey = `image-${operation}`) {
   const rootDir = mkdtempSync('/var/tmp/cyf-native-image-tool-')
   t.after(() => rmSync(rootDir, { recursive: true, force: true }))
   writeFileSync(resolve(rootDir, 'auth.json'), JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'fixture-key' }), { mode: 0o600 })
-  const skillKey = `image-${operation}`, skillVersion = '1.4.2', skillInstallationId = 'installation1'
+  const skillVersion = '1.4.2', skillInstallationId = 'installation1'
   const scope = { agentId, tenantId: 'tenant', clientId: 'client', ownerJiacn: 'owner' }
   const executionScope = { kind, taskId: kind === 'TASK' ? 'task' : null, conversationId: 'conversation', conversationGeneration: '1' }
   const executionBinding = { executionId: 'exec', agentId, scopeSha256: skillDigest(executionScope), grantRevision: '1',
@@ -33,6 +35,23 @@ function fixture(t, kind = 'TASK', operation = 'generate', mountPinnedSkill = fa
   const select = { settings, command, store, chatProvider, entries: [{ descriptor: { skillKey, skillVersion, skillInstallationId, packageSha256: hash, packageRoot: resolve(rootDir, 'offline-package'), packageTreeDigest: hash } }] }
   return { rootDir, scope, select, configReadback }
 }
+for (const operation of ['generate','edit']) test(`host binding uses authorized package, not skill name: ${operation}`, t => {
+  const {select,configReadback} = fixture(t,'TASK',operation,true,false,'studio-canvas')
+  const descriptor = select.entries[0].descriptor
+  const bind = () => bindInstalledCapability(select,{settings:select.settings,chatProvider:select.chatProvider,configReadback})
+  descriptor.nativeCapability = 'unknown.operation'
+  assert.throws(bind,{code:'NATIVE_CAPABILITY_NOT_AUTHORIZED'})
+  descriptor.nativeCapability = `images.${operation}`
+  const authorized = select.settings
+  select.settings = null
+  assert.throws(bind,{code:'NATIVE_CAPABILITY_NOT_AUTHORIZED'})
+  select.settings = authorized
+  assert.equal(bind().mountPackage,true)
+  assert.equal(select.store.read('native-image-binding').operation,operation)
+  delete descriptor.nativeCapability
+  select.settings = null
+  assert.throws(bind,{code:'SKILL_RESULT_UNKNOWN'}) // never downgrade an existing binding
+})
 test('image TASK freezes only a same-model same-provider operator effort; no guessed defaults or retrospective upgrades', t => {
   const {select,configReadback}=fixture(t), profile={chatModel:'parent'}, config=configReadback()
   Object.assign(config.config,{model:'parent',model_reasoning_effort:'high'})
@@ -114,7 +133,7 @@ for (const kind of ['TASK', 'PRIVATE']) for (const op of ['generate', 'edit']) t
       return { ...turn, finishReason: 'completed', content: 'fixture' }
     } }
   } }
-  const result = await runNativeExecution({ command, store, entries: [], inputs, checkActive() {}, profileRuntime, nativeImage })
+  const result = await runNativeExecution({ command, store, entries: [], inputs, checkActive() {}, profileRuntime, capability:imageCapability(nativeImage) })
   assert.equal(posted, 1)
   assert.deepEqual(store.readBlob(result.result.artifacts[0].outputId), png)
 })
@@ -160,7 +179,7 @@ for (const [kind, op] of [['TASK', 'generate'], ['PRIVATE', 'edit']]) test(`${ki
       return { ...turn, finishReason: 'completed', content: 'fixture' }
     } }
   } }
-  const result = await runNativeExecution({ command, store, entries, inputs, checkActive() {}, profileRuntime, nativeImage })
+  const result = await runNativeExecution({ command, store, entries, inputs, checkActive() {}, profileRuntime, capability:imageCapability(nativeImage) })
   assert.equal(calls, 1)
   assert.equal(result.result.artifacts.length, 1)
   checkPng(store.readBlob(result.result.artifacts[0].outputId), ...(op === 'edit' ? [30, 40] : [800, 600]))
@@ -172,7 +191,7 @@ test('native image does not start a profile with an altered package or sandbox c
   const { entries, settings, command, store } = select
   const nativeImage = { operation, settings }
   const profileRuntime = { async suspendAdapter() {}, async openNativeExecutionAdapter() { assert.fail('unauthorized profile opened') } }
-  const base = { command, store, entries, nativeImage, checkActive() {}, profileRuntime }
+  const base = { command, store, entries, capability:imageCapability(nativeImage), checkActive() {}, profileRuntime }
   await assert.rejects(runNativeExecution({ ...base, entries: [{ descriptor: { ...entries[0].descriptor, packageSha256: 'b'.repeat(64) } }] }), { code: 'NATIVE_IMAGE_AUTHORIZATION_INVALID' })
   await assert.rejects(runNativeExecution({ ...base, skillConfiguration: [{ configuration: { apiKey: 'synthetic' }, networkOrigins: ['https://fixture.invalid'] }] }), { code: 'NATIVE_IMAGE_AUTHORIZATION_INVALID' })
 })

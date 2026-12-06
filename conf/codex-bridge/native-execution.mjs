@@ -5,10 +5,7 @@ import { resolve } from 'node:path'
 import { skillDigest, skillId, NATIVE_DOMAIN_API_POLICY, NATIVE_LOCAL_FILES_POLICY } from './skill-executor.mjs'
 import { NATIVE_SKILL_SCRIPT_POLICY } from './native-skill-config.mjs'
 import { NativeArtifactSession, nativeArtifactOutputTools } from './native-artifact-session.mjs'
-import { imageParentEffortFallback, nativeImageToolPolicy, nativeImageRouteDigest, nativeImageToolDefinition, pinnedImageOperation } from './native-image-tool.mjs'
-import { nativeImagesEndpoint } from './native-image-transport.mjs'
-import { measuredCostRouteReference } from './metered-cost-route.mjs'
-import { skillPackageTreeDigest } from './skill-manifest.mjs'
+import { installedCapability } from './native-installed-capability.mjs'
 import { validateNativeOutputSnapshot } from './native-output-format.mjs'
 const fail = code => { throw Object.assign(new Error(code), { code }) }
 export const nativeExecutionRequestBinding = command => ({ schemaVersion: 1,
@@ -36,52 +33,31 @@ export function compareProspectiveTaskConfiguration(profileRuntime, { scopeKind,
     localArtifactOnly:onlyLocalArtifactTools(scopeKind, privateTools, entries, skillConfiguration, toolPolicyRef),
     networkAccess:selectedNetworkAccess(skillConfiguration), tools:nativeArtifactOutputTools(outputs), toolPolicyRef, instructionsSha256 })
 }
-// Read the same selected package, mounted tools, gateway readback and model route as launch.
-// This function owns no store, network transport, adapter factory or execution authority.
-const imageCostResources = (operation, settings, provider) => [measuredCostRouteReference({
-  kind:'NATIVE_PROVIDER_CALL', component:operation, providerId:provider.id, baseUrl:provider.baseUrl,
-  modelOrTool:settings.model, normalizationBasis:'openai-images-modalities-v1'})]
-export function comparePreparedImage(profileRuntime, outputs, entry, settings, provider, config, pricingDescriptor = false) {
-  if (!entry || !outputs?.mimeTypes?.includes('image/png')) return null
-  return preparedImageConfiguration(profileRuntime, outputs, entry, settings, provider, config, pricingDescriptor)
-}
-// Registration has no user output contract. The adapter measures its actual resources;
-// dispatch separately checks the real output contract in comparePreparedImage above.
-function preparedImageConfiguration(profileRuntime, outputs, entry, settings, provider, config, pricingDescriptor) {
-  const operation = pinnedImageOperation(entry.descriptor, settings)
-  const childRouteSha256 = nativeImageRouteDigest(operation,settings,provider)
-  if (!childRouteSha256) return null
-  nativeImagesEndpoint(operation,provider,config)
-  if (!settings.mountPinnedSkill && skillPackageTreeDigest(entry.descriptor.packageRoot) !== entry.descriptor.packageTreeDigest) return null
-  const tools = out => [...nativeArtifactOutputTools(out),nativeImageToolDefinition(operation)]
-  return profileRuntime.prospectiveNativeGroup({preparedLocalBudget:true,imageParentEffort:imageParentEffortFallback(profileRuntime.profile,provider,config),
-    ...(pricingDescriptor ? {costResources:imageCostResources(operation,settings,provider)} : {}), skills:settings.mountPinnedSkill ? selectedPackages([entry]) : [],
-    skillConfiguration:[],networkAccess:false,localArtifactOnly:false,childRouteSha256,tools:tools(outputs),profileTools:tools({dataSchema:null}),
-    toolPolicyRef:NATIVE_SKILL_SCRIPT_POLICY,instructionsSha256})
-}
 // One selected installed instruction uses the same resource adapter for registration
 // and preparation. A recognized paid adapter must not silently become local when
 // its exact output contract cannot be served. No model or provider request here.
 export function comparePreparedInstructionConfiguration(profileRuntime, outputs, entry, skillConfiguration,
     settings, provider, config, pricingDescriptor = false) {
   if (!entry || !profileRuntime) return null
-  if (pinnedImageOperation(entry.descriptor, settings)) {
-    if (skillConfiguration.length) return null
-    return comparePreparedImage(profileRuntime, outputs, entry, settings, provider, config, pricingDescriptor)
+  const adapter = installedCapability(entry.descriptor, settings)
+  if (adapter || entry.descriptor.nativeCapability) {
+    if (!adapter || skillConfiguration.length) return null
+    return adapter.prepare({profileRuntime, outputs, entry, settings, provider, config, pricingDescriptor, instructionsSha256, selectedPackages, dispatch:true})
   }
   return compareProspectiveTaskConfiguration(profileRuntime, {scopeKind:'TASK', outputs, entries:[entry],
     skillConfiguration, toolPolicyRef:NATIVE_SKILL_SCRIPT_POLICY, privateTools:null}, true, pricingDescriptor)
 }
-// Lifecycle-only cost publication. Do not invent a user output type (e.g. image/png)
+// Lifecycle-only cost publication. Do not invent a user output type
 // to select a cost adapter. The installed package and its real adapter configuration
 // are the source, shared with preparation; absent coverage remains absent.
 export function measureInstalledInstructionConfiguration(profileRuntime, entry, skillConfiguration,
     settings, provider, config) {
   if (!entry || !profileRuntime || !Array.isArray(skillConfiguration)) return null
   const neutralOutputs = { dataSchema: null }
-  if (pinnedImageOperation(entry.descriptor, settings)) {
-    if (skillConfiguration.length) return null
-    return preparedImageConfiguration(profileRuntime, neutralOutputs, entry, settings, provider, config, true)
+  const adapter = installedCapability(entry.descriptor, settings)
+  if (adapter || entry.descriptor.nativeCapability) {
+    if (!adapter || skillConfiguration.length) return null
+    return adapter.prepare({profileRuntime, outputs:neutralOutputs, entry, settings, provider, config, pricingDescriptor:true, instructionsSha256, selectedPackages})
   }
   return compareProspectiveTaskConfiguration(profileRuntime, { scopeKind: 'TASK', outputs: neutralOutputs,
     entries: [entry], skillConfiguration, toolPolicyRef: NATIVE_SKILL_SCRIPT_POLICY, privateTools: null }, true, true)
@@ -91,11 +67,11 @@ export function measureInstalledInstructionConfiguration(profileRuntime, entry, 
 export function measureInstalledScopeConfiguration(profileRuntime, entries, skillConfiguration,
     settings, provider, config) {
   if (!Array.isArray(entries) || entries.length < 2 || !profileRuntime || !Array.isArray(skillConfiguration)) return null
-  if (entries.some(entry => pinnedImageOperation(entry.descriptor, settings))) return null
+  if (entries.some(({descriptor}) => descriptor.nativeCapability || installedCapability(descriptor, settings))) return null
   return compareProspectiveTaskConfiguration(profileRuntime, { scopeKind: 'TASK', outputs: { dataSchema: null },
     entries, skillConfiguration, toolPolicyRef: NATIVE_SKILL_SCRIPT_POLICY, privateTools: null }, true, true)
 }
-export async function runNativeExecution({ command, inputs, entries, store, checkActive, signal, profileRuntime, model, effort, mayStartTurn = true, skillConfiguration = [], exchangeBusiness, bindInstallation, nativeImage = null }) {
+export async function runNativeExecution({ command, inputs, entries, store, checkActive, signal, profileRuntime, model, effort, mayStartTurn = true, skillConfiguration = [], exchangeBusiness, bindInstallation, capability = null }) {
   if (!profileRuntime?.openNativeExecutionAdapter) fail('NATIVE_EXECUTION_PROFILE_UNAVAILABLE')
   if (skillConfiguration.length && command.toolPolicyRef !== NATIVE_SKILL_SCRIPT_POLICY) fail('NATIVE_SKILL_CONFIG_POLICY_MISMATCH')
   const networkAccess = selectedNetworkAccess(skillConfiguration)
@@ -132,31 +108,22 @@ export async function runNativeExecution({ command, inputs, entries, store, chec
     }
     if (local.localArtifactCall) local.localArtifactCall = localCostCall
     // Code-mode wraps these client tools in local JS, with fresh per-execution
-    // HOME and the same metered provider route. Never attest network/image/domain
+    // HOME and the same metered provider route. Never attest network/host/domain
     // adapters or a source that invoked an unaccounted engine tool/sub-agent.
     let unsupportedCodeSource=false
-    if(artifactCall && !networkAccess && !domainSocket && !nativeImage)
+    if(artifactCall && !networkAccess && !domainSocket && !capability)
       local.localCodeMode=requestModel=>requestModel===model && !unsupportedCodeSource
         && store.read('native-turn')?.executionId===command.executionId
-    if (nativeImage) {
-      const imageBinding = store.read('native-image-binding')
-      const pinned = entries[0]?.descriptor
-      if (skillConfiguration.length || domainSocket || imageBinding?.operation !== nativeImage.operation
-          || imageBinding.settingsSha256 !== skillDigest(nativeImage.settings)
-          || (nativeImage.settings.mountPinnedSkill
-            ? entries.length !== 1 || pinned.packageSha256 !== imageBinding.packageSha256 || pinned.skillInstallationId !== imageBinding.installationId
-            : entries.length !== 0)) fail('NATIVE_IMAGE_AUTHORIZATION_INVALID')
-    }
-    const image = nativeImage ? nativeImageToolPolicy({ ...nativeImage, store, checkActive, signal, session, reconcileOnly: Boolean(store.read('native-start-attempt')) }) : null
-    // Parent Responses usage and child Images usage are separate. Recognize the single
+    const hostTool = capability?.open({ entries, store, skillConfiguration, domainSocket, checkActive, signal, session })
+    // Parent usage and host-tool usage are separate. Recognize the single
     // successfully staged host call in subsequent parent tool history, never as zero child cost.
-    let imageCallId=null
-    const nativeExecution = image ? { ...local, networkAccess, tools: [...local.tools, image.tool],
-      ...(local.localArtifactCall ? {localArtifactCall:id=>id === imageCallId && !local.localArtifactCall(id) ? image.tool.name : id === imageCallId ? undefined : local.localArtifactCall(id)} : {}),
+    let hostCallId=null
+    const nativeExecution = hostTool ? { ...local, networkAccess, tools: [...local.tools, hostTool.tool],
+      ...(local.localArtifactCall ? {localArtifactCall:id=>id === hostCallId && !local.localArtifactCall(id) ? hostTool.tool.name : id === hostCallId ? undefined : local.localArtifactCall(id)} : {}),
       async callTool(ctx) {
-      if (ctx.tool !== image.tool.name) return local.callTool(ctx)
-      const result=await image.call(ctx)
-      if (skillId(ctx.callId)) imageCallId=ctx.callId
+      if (ctx.tool !== hostTool.tool.name) return local.callTool(ctx)
+      const result=await hostTool.call(ctx)
+      if (skillId(ctx.callId)) hostCallId=ctx.callId
       return result
     } } : { ...local, networkAccess }
     if (domainSocket) {
@@ -170,7 +137,7 @@ export async function runNativeExecution({ command, inputs, entries, store, chec
     }
     const adapter = await profileRuntime.openNativeExecutionAdapter(resolve(store.directory, 'inputs'), requestKey, binding, {
       scratchDirectory: resolve(store.directory, 'scratch'), draftsDirectory: resolve(store.directory, 'drafts'),
-      ...(command.usageMode === 'RESPONSE_V2' ? { meteredAdmission: { store, instructionsSha256, profileTools:[...nativeArtifactOutputTools({dataSchema:null}),...(image ? [nativeImageToolDefinition(nativeImage.operation)] : [])], costResources:image ? imageCostResources(nativeImage.operation,nativeImage.settings,nativeImage.chatProvider) : [], ...(image ? {childRouteSha256:nativeImageRouteDigest(nativeImage.operation,nativeImage.settings,nativeImage.chatProvider)} : {}), localArtifactOnly:!image && onlyLocalArtifactTools(command.scope?.kind, command.privateTools, entries, skillConfiguration, command.toolPolicyRef), model: model ?? null, effort: effort ?? null } } : {}),
+      ...(command.usageMode === 'RESPONSE_V2' ? { meteredAdmission: { store, instructionsSha256, profileTools:[...nativeArtifactOutputTools({dataSchema:null}),...(hostTool ? [hostTool.tool] : [])], ...(hostTool ? capability.admission() : {costResources:[]}), localArtifactOnly:!hostTool && onlyLocalArtifactTools(command.scope?.kind, command.privateTools, entries, skillConfiguration, command.toolPolicyRef), model: model ?? null, effort: effort ?? null } } : {}),
       skills: selectedPackages(entries),
       skillConfiguration, nativeExecution, requireExistingState: Boolean(existing)
     })

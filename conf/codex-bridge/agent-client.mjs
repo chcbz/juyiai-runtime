@@ -1,5 +1,6 @@
+import { bindInstalledCapability } from './native-installed-capability.mjs'
 import { onNewInstallation, storeLocalRunnerReadback, loadLocalRunnerReadback, certifyNativeRelease, loadNativeRelease, certifyTypedRelease, loadTypedRelease } from './native-release-readiness.mjs'
-import { selectNativeImageTool, validateNativeImageSettings } from './native-image-tool.mjs'
+import { validateNativeImageSettings } from './native-image-tool.mjs'
 import { readModelAuthFile } from './model-auth.mjs'
 import { isDeepStrictEqual } from 'node:util'
 import { NativeExecutionProfileRuntime, nativeExecutionProfile } from './native-execution-runtime.mjs'
@@ -4269,16 +4270,13 @@ export const bindMeasuredSkillSession = (state, binding) => {
               ? readNativeSkillSubjectConfig({ file: state.profile.skillExecutionConfigFile, scope: binding.scope }) : null
             return config
           }
-          const settings = state.profile.nativeImage ?? (request.entries.some(({ descriptor }) => ['image-generate', 'image-edit'].includes(descriptor.skillKey))
-            ? validateNativeImageSettings(subjectConfig()?.nativeImage) : null)
-          const operation = selectNativeImageTool({ ...request, settings, chatProvider, parentProfile:state.profile, configReadback:state.appServerAdapter?.readback?.config })
-          const skillConfiguration = operation ? [] : resolveNativeSkillConfiguration(request.command, request.entries, subjectConfig())
-          if (operation && !request.store.read('native-start-attempt') && !state.appServerAdapter) await state.ensureAppServer?.()
-          const nativeImage = operation ? { operation, settings, chatProvider,
-            configReadback: () => state.appServerAdapter?.readback?.config, subjectHome: state.profile.codexHome,
-            fetchFn: globalThis.fetch } : null
-          return runNativeExecution({ ...request, ...(operation && !settings.mountPinnedSkill ? { entries: [] } : {}), profileRuntime, skillConfiguration, nativeImage,
-            model: state.profile.chatModel || state.profile.codexModel, effort: (operation && request.store.read('native-image-binding')?.parentEffort) || state.profile.chatReasoningEffort })
+          const settings = state.profile.nativeImage ?? validateNativeImageSettings(subjectConfig()?.nativeImage)
+          const bound = bindInstalledCapability(request, {settings, chatProvider, parentProfile:state.profile,
+            configReadback:() => state.appServerAdapter?.readback?.config, subjectHome:state.profile.codexHome, fetchFn:globalThis.fetch})
+          const skillConfiguration = bound ? [] : resolveNativeSkillConfiguration(request.command, request.entries, subjectConfig())
+          if (bound && !request.store.read('native-start-attempt') && !state.appServerAdapter) await state.ensureAppServer?.()
+          return runNativeExecution({ ...request, ...(bound && !bound.mountPackage ? {entries:[]} : {}), profileRuntime, skillConfiguration,
+            capability:bound?.capability, model:state.profile.chatModel || state.profile.codexModel, effort:bound?.effort || state.profile.chatReasoningEffort })
         },
         getRuntimeHeaders: () => state.runtimeTransport?.headers(), fetchFn: (url, opts) => state.runtimeTransport.nativeFetch(url, opts),
         onFailed: command => state.nativeExecutionProfileRuntime?.releaseAdapter(`native:${command.executionId}:${command.snapshotDigest}`, { requestBinding: nativeExecutionRequestBinding(command) }),

@@ -304,3 +304,7 @@ The carrier receipt proves delivery, not model comprehension. Unmatched files
 remain in the API-authorized source catalogue for model-selected native file
 execution; do not fabricate a preview carrier or infer that a model understands
 all files from a generic LOCAL_FILE transport declaration.
+
+### 已安装技能的宿主能力
+
+技能包可在 `SKILL.md` 的 `metadata.native-capability` 声明需要的操作（如 `images.generate` 或 `images.edit`）。声明不是授权：只有已验证安装包的 SHA-256 与该主体配置的对应操作一致，才提供宿主工具。旧包没有声明时沿用已有的精确摘要绑定；技能名不参与选择。声明不受支持或与授权冲突时不执行，不按普通本地技能计量。图片协议、独立用量和已启动调用的恢复约束由图片适配器处理。

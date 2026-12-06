@@ -883,7 +883,8 @@ test('task pre-dispatch uses the artifact owner output tool contract and rejects
 })
 
 test('prepared pinned image measures the same mounted or substituted tool group as launch without execution',async()=>{
-  const {comparePreparedImage}=await import('../native-execution.mjs');
+  const {comparePreparedInstructionConfiguration}=await import('../native-execution.mjs');
+  const comparePreparedImage=(runtime,outputs,entry,...args)=>comparePreparedInstructionConfiguration(runtime ?? {prospectiveNativeGroup:()=>assert.fail()},outputs,entry,[],...args);
   const {nativeImageRouteDigest,nativeImageToolDefinition}=await import('../native-image-tool.mjs');
   const {nativeArtifactOutputTools}=await import('../native-artifact-session.mjs');
   const f=fixture();try {

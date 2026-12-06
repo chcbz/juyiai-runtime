@@ -677,6 +677,16 @@ test('UNINSTALL still rejects wrong source and permission expansion; malformed e
 })
 
 
+test('capability declaration belongs to the verified installed package and survives restart', async t => {
+  const data = skillDocument().replace('metadata:', 'metadata:\n  native-capability: images.generate')
+  const f = setup(t), pkg = f.add(packageFixture({entries:[{name:'SKILL.md',data}]}))
+  const prepare = command(pkg.target)
+  assert.equal(outcome(await f.manager.handle(prepare)), 'PREPARED')
+  assert.equal(outcome(await f.manager.handle(activate(prepare))), 'APPLIED')
+  const [descriptor] = restart(f).listInstalledSkills()
+  assert.equal(descriptor.packageSha256,pkg.target.packageSha256)
+  assert.equal(descriptor.nativeCapability,'images.generate')
+})
 test('ordinary SKILL.md without metadata.version installs with approved external version and no runner probe', async t => {
   const bytes = zip([{ name: 'SKILL.md', data: '---\nname: repo-test\ndescription: Plain instructions.\n---\n\n# Plain\n' }])
   const base = packageFixture().target
@@ -724,8 +734,8 @@ test('K2 image package stays installed and discovery reports unavailable without
 for (const skillKey of ['native-image', 'image-generate', 'image-edit']) test(`${skillKey} standalone files install as ordinary INSTRUCTION without a runner manifest or credentials`, async t => {
   const root = new URL('../../skills/native-image/', import.meta.url)
   const document = skillKey === 'native-image' ? 'SKILL.md' : `variants/${skillKey}.md`
-  const skillVersion = skillKey === 'native-image' ? '1.0.1' : '1.3.2'
   const entries = [{ name: 'SKILL.md', data: readFileSync(new URL(document, root)) }]
+  const skillVersion = /^  version: "([^"]+)"$/m.exec(entries[0].data.toString())[1]
   assert.match(entries[0].data.toString(), new RegExp(`/skill-config/${skillKey}\\.json`))
   if (skillKey !== 'native-image') {
     assert.ok(entries[0].data.toString().includes(`--config /skill-config/${skillKey}.json`))

@@ -7,20 +7,28 @@ import { prepareNativeImageInvocation } from './native-image-invocation.mjs'
 
 const fail = (code, recoverableToolError = false) => { throw Object.assign(new Error(code), { code, recoverableToolError }) }
 const label = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(value)
-const packagePins = { 'image-generate': ['generate', 'generatePackageSha256'], 'image-edit': ['edit', 'editPackageSha256'] }
+const operations = [['generate', 'generatePackageSha256'], ['edit', 'editPackageSha256']]
 const fields = ['model', 'generatePackageSha256', 'editPackageSha256', 'channel', 'tier', 'priceVersion', 'mountPinnedSkill']
 export function validateNativeImageSettings(value) {
   if (value === undefined || value === null) return null
   if (typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !fields.includes(key))
       || (value.mountPinnedSkill !== undefined && typeof value.mountPinnedSkill !== 'boolean')
+      || (value.generatePackageSha256 !== undefined && value.generatePackageSha256 === value.editPackageSha256)
       || !label(value.model) || ![value.generatePackageSha256, value.editPackageSha256].some(skillSha)
       || [value.generatePackageSha256, value.editPackageSha256].some(pin => pin !== undefined && !skillSha(pin))
       || [value.channel, value.tier, value.priceVersion].some(item => item !== undefined && !label(item))) fail('NATIVE_IMAGE_CONFIG_INVALID')
   return Object.freeze({ ...value })
 }
 
-export const pinnedImageOperation = (descriptor, settings) => settings && Object.hasOwn(packagePins, descriptor.skillKey)
-  && skillSha(descriptor.packageSha256) && settings[packagePins[descriptor.skillKey][1]] === descriptor.packageSha256 ? packagePins[descriptor.skillKey][0] : null
+// The verified archive includes SKILL.md (install checks its name against the command).
+// Its approved digest, never a name or a self-declaration, authorizes host egress.
+export const pinnedImageOperation = (descriptor, settings) => {
+  if (!settings || !skillSha(descriptor?.packageSha256)) return null
+  const matches = operations.filter(([, pin]) => settings[pin] === descriptor.packageSha256)
+  if (matches.length !== 1) return null
+  const [operation] = matches[0]
+  return !descriptor.nativeCapability || descriptor.nativeCapability === `images.${operation}` ? operation : null
+}
 
 // The isolated parent does not inherit the subject home. Only promote an explicit
 // setting read back from this same model/provider if launch will pass it to turn/start.
@@ -49,7 +57,7 @@ export function selectNativeImageTool({ command, entries, store, settings, chatP
       || skill.version !== descriptor.skillVersion || executionBinding.skillInstallationId !== descriptor.skillInstallationId
       || executionBinding.executionId !== command.executionId || executionBinding.scopeSha256 !== skillDigest(command.scope)
       || !chatProvider?.id || typeof chatProvider.baseUrl !== 'string' || chatProvider.wireApi !== 'responses') fail('NATIVE_IMAGE_AUTHORIZATION_INVALID')
-  const operation = packagePins[descriptor.skillKey][0]
+  const operation = pinnedImageOperation(descriptor, settings)
   // Recovery consumes the original decision, including an older no-override binding;
   // a restarted chat adapter must not change a turn already bound for execution.
   const fallback = previous ? previous.parentEffort : command.scope.kind === 'TASK'
@@ -64,7 +72,7 @@ export function selectNativeImageTool({ command, entries, store, settings, chatP
 // A route commitment identifies comparable measured work, not a rate, permission, or proof of complete usage.
 // No prompt, input, credential, execution ID, installation ID or historical tariff in this digest.
 export function nativeImageRouteDigest(operation, settings, provider) {
-  const spec = Object.values(packagePins).find(([op]) => op === operation)
+  const spec = operations.find(([op]) => op === operation)
   if (!spec || !settings || !skillSha(settings[spec[1]]) || ![settings.model, settings.channel, settings.tier, settings.priceVersion].every(label)
       || !provider?.id || provider.wireApi !== 'responses') return null
   let base; try { base = new URL(provider.baseUrl) } catch { return null }

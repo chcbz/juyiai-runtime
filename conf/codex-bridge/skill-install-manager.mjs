@@ -627,7 +627,8 @@ export const parseSkillIdentity = text => {
     }
   }
   if (!closed || !fields.has('name') || !fields.has('description')) return null
-  return { name: fields.get('name'), description: fields.get('description'), version: metadata.get('version') ?? null }
+  return { name: fields.get('name'), description: fields.get('description'), version: metadata.get('version') ?? null,
+    ...(metadata.has('native-capability') ? {nativeCapability: metadata.get('native-capability')} : {}) }
 }
 
 const validateNoFilePrefixConflict = entries => {
@@ -749,7 +750,7 @@ const extractArchive = async (buffer, stagingPath, command, limits) => {
     }
   }
   fsyncDirectory(stagingPath)
-  return manifest
+  return {manifest, nativeCapability: identity.nativeCapability}
 }
 
 const verifyControlledCodexHome = (codexHome, { create = true } = {}) => {
@@ -1042,6 +1043,7 @@ export class SkillInstallManager {
       packageRoot: this._packagePath(target.skillInstallationId), packageSha256: target.packageSha256,
       manifestSha256: target.manifestSha256, approvedPermissionsSha256: c.approvedPermissionsSha256,
       packageTreeDigest: installation.packageTreeDigest, manifest: installation.manifest,
+      ...(installation.nativeCapability ? {nativeCapability:installation.nativeCapability} : {}),
       ...(target.quoteSpecBindings ? { quoteSpecBindings: structuredClone(target.quoteSpecBindings) } : {}),
       enabled: current?.enabled ?? false, policyRevision: current?.revision || c.skillRevision }
   }
@@ -1068,7 +1070,7 @@ export class SkillInstallManager {
     this._assertIdentity(c, session)
     const stage = resolve(this.stagingDir, this._key(c.commandId))
     mkdirSync(stage, { mode: 0o700 }); fsyncDirectory(this.stagingDir)
-    const manifest = await extractArchive(bytes, stage, command, this)
+    const {manifest, nativeCapability} = await extractArchive(bytes, stage, command, this)
     if ((manifest?.manifestSha256 ?? null) !== target.manifestSha256 || (manifest === null) !== (target.kind === 'INSTRUCTION')) throw new SkillInstallError(SKILL_INSTALL_FAILURE.IDENTITY_MISMATCH, 'approved manifest/kind mismatch')
     const packageTreeDigest = skillPackageTreeDigest(stage)
     this._assertIdentity(c, session)
@@ -1077,7 +1079,7 @@ export class SkillInstallManager {
     atomicWriteJson(resolve(stage, MARKER_NAME), marker, 0o644); fsyncDirectory(stage)
     const move = this.atomicFs.renameNoReplace(stage, path)
     if (!move.ok) throw this._atomicFailure(move, 'immutable package publication')
-    state.installations[this._key(target.skillInstallationId)] = { ...this._installationFacts(c), marker, manifest, packageTreeDigest }
+    state.installations[this._key(target.skillInstallationId)] = { ...this._installationFacts(c), marker, manifest, packageTreeDigest, ...(nativeCapability ? {nativeCapability} : {}) }
     record.preparedSha256 = marker.preparedSha256; record.state = 'PREPARED'; this._save(state)
     this.checkpoint('prepared-persisted', record)
     return this._finish(state, record, { ...this._baseEvidence(state, record, 'PREPARED'), preparedSha256: marker.preparedSha256 })
