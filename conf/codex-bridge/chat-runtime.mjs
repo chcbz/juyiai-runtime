@@ -2,7 +2,7 @@ import { contextDeliveryPlan, contextBootstrapRejection } from './chat-context-d
 /** Durable, version-1 additive CHAT protocol primitives for Juyi Hall. */
 import { createHash, randomUUID } from 'node:crypto'
 import {
-  chmodSync, closeSync, constants, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync,
+  chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync,
   readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync
 } from 'node:fs'
 import { dirname, resolve, sep } from 'node:path'
@@ -46,7 +46,15 @@ const finalSavedAck = value => {
 const directoryFsync = path => { const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW); try { fsyncSync(fd) } finally { closeSync(fd) } }
 const ensureDirectory = path => {
   const target = resolve(path)
-  if (existsSync(target)) { chmodSync(target, 0o700); directoryFsync(target); return }
+  if (existsSync(target)) {
+    const fd = openSync(target, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+    try {
+      // Already-private parents were synced on creation. Avoid dirtying their inode
+      // and forcing a disk flush on every inbox lock, ACK, rename and journal write.
+      if ((fstatSync(fd).mode & 0o7777) !== 0o700) { fchmodSync(fd, 0o700); fsyncSync(fd) }
+    } finally { closeSync(fd) }
+    return
+  }
   const missing = []; let cursor = target
   while (!existsSync(cursor)) { missing.push(cursor); const parent = dirname(cursor); if (parent === cursor) break; cursor = parent }
   for (const directory of missing.reverse()) {

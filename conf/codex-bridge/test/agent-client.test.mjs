@@ -67,6 +67,16 @@ const temporaryDirectory = () => {
   return directory
 }
 
+test('reusing a private CHAT directory does not dirty its inode; changed modes are repaired', () => {
+  const outbox = new ChatAckOutbox({rootDir:temporaryDirectory(), profile:{agentId:'test'}}).initialize()
+  const before = statSync(outbox.pending, {bigint:true}).ctimeNs
+  outbox.initialize(); assert.equal(statSync(outbox.pending, {bigint:true}).ctimeNs, before)
+  chmodSync(outbox.pending, 0o750); outbox.initialize()
+  assert.equal(statSync(outbox.pending).mode & 0o7777, 0o700)
+  const original = outbox.pending + '-real'; renameSync(outbox.pending, original); symlinkSync(original, outbox.pending)
+  assert.throws(() => outbox.initialize())
+})
+
 const profile = {
   profileId: 'profile-a',
   agentId: 'agent-a',
