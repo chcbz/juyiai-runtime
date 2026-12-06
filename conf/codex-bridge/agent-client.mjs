@@ -4250,8 +4250,8 @@ export const bindMeasuredSkillSession = (state, binding) => {
     state.skillRunners = new Map([
       ['local-script', localRunner]
     ])
-    state.skillRegistry = new SkillRegistry({ scope: binding.scope, loadInstalled: () => state.skillInstallManager.listInstalledSkills(),
-      loadRetained: skillInstallationId => state.skillInstallManager.listInstalledSkills({ includeRetained: true, skillInstallationId }),
+    state.skillRegistry = new SkillRegistry({ scope: binding.scope, loadInstalled: () => state.skillInstallManager.installedDescriptors(),
+      loadRetained: skillInstallationId => state.skillInstallManager.installedDescriptors({ includeRetained: true, skillInstallationId }),
       runnerRegistry: state.skillRunners, toolProbes: new Map([['node', () => localRunner.probeTool()]]) })
     if (state.profile.workspaceFileApiOrigin && state.profile.workspaceFileRootDir) {
       state.conversationNativeLane = new SkillConversationLane({ apiOrigin: state.profile.workspaceFileApiOrigin,
@@ -5964,7 +5964,7 @@ const createProfileState = (profile, profileConfig = config, { deferNativeStartu
       // inherit maintenance callbacks; the catalog does not grant a new filesystem view.
       const conversationToolSession = transport && !message.contextSnapshot?.facts?.materialsInput
         ? await prepareConversationTools({ message, apiOrigin: profile.runtimeApiOrigin, nativeFetch: transport.nativeFetch,
-          loadInstalled: () => state.skillInstallManager.listInstalledSkills(), current }) : null
+          loadInstalled: () => state.skillInstallManager.installedDescriptors(), readInstructions: row => state.skillInstallManager.readInstalledInstructions(row), current }) : null
       let toolAdapter = null
       try {
         if (conversationToolSession) {

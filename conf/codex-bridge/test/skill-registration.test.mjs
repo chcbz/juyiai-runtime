@@ -13,7 +13,7 @@ const receipt = (overrides = {}) => ({ runtimeAuth: { scheme: 'native-runtime-v1
 const state = (loadInstalled = () => []) => {
   let publishes = 0
   return { profile: { agentId: 'agent', runtimeIdentity: session, runtimeInstanceId: 'runtime' },
-    skillInstallManager: { listInstalledSkills: loadInstalled, bindSession(binding) { this.session = binding } }, disposed: false,
+    skillInstallManager: { installedDescriptors: loadInstalled, bindSession(binding) { this.session = binding } }, disposed: false,
     runtimeTransport: { reportReady: () => true, refreshCapabilities: () => { publishes++; return true } },
     publications: () => publishes }
 }

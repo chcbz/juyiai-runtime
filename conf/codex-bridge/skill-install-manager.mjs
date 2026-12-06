@@ -750,7 +750,7 @@ const extractArchive = async (buffer, stagingPath, command, limits) => {
     }
   }
   fsyncDirectory(stagingPath)
-  return {manifest, nativeCapability: identity.nativeCapability}
+  return {manifest, instructionSha256: sha256Hex(skillManifestBytes), nativeCapability: identity.nativeCapability}
 }
 
 const verifyControlledCodexHome = (codexHome, { create = true } = {}) => {
@@ -1070,7 +1070,7 @@ export class SkillInstallManager {
     this._assertIdentity(c, session)
     const stage = resolve(this.stagingDir, this._key(c.commandId))
     mkdirSync(stage, { mode: 0o700 }); fsyncDirectory(this.stagingDir)
-    const {manifest, nativeCapability} = await extractArchive(bytes, stage, command, this)
+    const {manifest, nativeCapability, instructionSha256} = await extractArchive(bytes, stage, command, this)
     if ((manifest?.manifestSha256 ?? null) !== target.manifestSha256 || (manifest === null) !== (target.kind === 'INSTRUCTION')) throw new SkillInstallError(SKILL_INSTALL_FAILURE.IDENTITY_MISMATCH, 'approved manifest/kind mismatch')
     const packageTreeDigest = skillPackageTreeDigest(stage)
     this._assertIdentity(c, session)
@@ -1079,7 +1079,7 @@ export class SkillInstallManager {
     atomicWriteJson(resolve(stage, MARKER_NAME), marker, 0o644); fsyncDirectory(stage)
     const move = this.atomicFs.renameNoReplace(stage, path)
     if (!move.ok) throw this._atomicFailure(move, 'immutable package publication')
-    state.installations[this._key(target.skillInstallationId)] = { ...this._installationFacts(c), marker, manifest, packageTreeDigest, ...(nativeCapability ? {nativeCapability} : {}) }
+    state.installations[this._key(target.skillInstallationId)] = { ...this._installationFacts(c), marker, manifest, packageTreeDigest, instructionSha256, ...(nativeCapability ? {nativeCapability} : {}) }
     record.preparedSha256 = marker.preparedSha256; record.state = 'PREPARED'; this._save(state)
     this.checkpoint('prepared-persisted', record)
     return this._finish(state, record, { ...this._baseEvidence(state, record, 'PREPARED'), preparedSha256: marker.preparedSha256 })
@@ -1229,6 +1229,26 @@ export class SkillInstallManager {
       } catch { /* missing package is not proof of no execution */ }
     }
     return this._baseEvidence(state, record, record.state === 'RECEIVED' ? 'NOT_STARTED' : 'UNKNOWN', 'INTEGRITY_UNPROVEN')
+  }
+
+  // Business discovery only reads the installation journal. It never grants an execution mount.
+  installedDescriptors({ includeRetained = false, skillInstallationId = null } = {}) {
+    const state = this._load()
+    const rows = skillInstallationId === null ? Object.values(state.installations) : [this._installation(state, skillInstallationId)]
+    return rows.filter(row => row?.activated).flatMap(row => {
+      const current = this._skill(state, row.skillKey)
+      const active = Boolean(current && !current.removed && current.target.skillInstallationId === row.target.skillInstallationId)
+      return !includeRetained && !active ? [] : [{ ...this._descriptor(row, current), active, instructionSha256: row.instructionSha256 }]
+    })
+  }
+
+  readInstalledInstructions(row) {
+    // Only consume the selected instructions, not a ZIP, manifest, or all skill files.
+    // Historical installs without this proof must be refreshed by skill management before cutover.
+    if (!row.instructionSha256) throw new SkillInstallError(SKILL_INSTALL_FAILURE.CONFLICT, 'instruction metadata needs management refresh')
+    const bytes = readFileSync(resolve(this._packagePath(row.skillInstallationId), 'SKILL.md'), { flag: constants.O_RDONLY | constants.O_NOFOLLOW })
+    if (sha256Hex(bytes) !== row.instructionSha256) throw new SkillInstallError(SKILL_INSTALL_FAILURE.CONFLICT, 'installed instructions changed')
+    return bytes.toString('utf8')
   }
 
   listInstalledSkills({ includeRetained = false, skillInstallationId = null } = {}) {

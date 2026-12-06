@@ -27,6 +27,7 @@ export async function prepareConversationTools({ message, apiOrigin, nativeFetch
       || new Set(catalog.tools.map(t => t.name)).size !== catalog.tools.length) fail('CONVERSATION_TOOL_CATALOG_INVALID')
   const verified = () => {
     if (!current()) fail('CONVERSATION_TOOL_INACTIVE')
+    if (!catalog.skills.length) return []
     const rows = loadInstalled()
     return catalog.skills.map(skill => {
       const matches = rows.filter(row => row.active && row.enabled && row.kind === 'INSTRUCTION'

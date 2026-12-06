@@ -36,6 +36,8 @@ test('SM-C1 real ZIP PREPARE → ACTIVATE, durable ACK/result, receipt retiremen
   assert.equal(applied.data.executionRuntimeInstanceId, 'boot_demo')
   assert.equal(Object.hasOwn(applied, 'code'), false)
   assert.equal(f.manager.listInstalledSkills()[0].manifest, null)
+  assert.match(f.manager.readInstalledInstructions(f.manager.installedDescriptors()[0]), /1\.0\.0/)
+  assert.throws(() => f.manager.readInstalledInstructions({ ...f.manager.installedDescriptors()[0], instructionSha256: undefined }))
   assert.ok(readFileSync(resolve(f.home, 'skills/repo-test/SKILL.md'), 'utf8').includes('1.0.0'))
   assert.equal(f.downloads(), 1)
   await f.manager.handle(activation); assert.equal(f.downloads(), 1)
@@ -319,6 +321,7 @@ test('retained manifest/marker/hardlink/symlink tampering cannot override truste
     if (kind === 'hardlink') linkSync(path, resolve(f.root, 'external-hardlink'))
     if (kind === 'symlink') { renameSync(path, resolve(f.root, 'outside')); symlinkSync(resolve(f.root, 'outside'), path) }
     if (kind === 'view') writeFileSync(resolve(f.home, 'skills/repo-test/SKILL.md'), 'unmanaged change')
+    assert.equal(f.manager.installedDescriptors()[0].skillInstallationId, row.skillInstallationId, 'business discovery does not traverse package files')
     assert.throws(() => f.manager.listInstalledSkills())
     if (kind !== 'view') assert.throws(() => f.manager.listInstalledSkills({ includeRetained: true }))
   })
