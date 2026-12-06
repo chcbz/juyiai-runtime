@@ -445,6 +445,8 @@ export const EXECUTION_PAYLOAD_FILES = Object.freeze([
   "native-artifact-session.mjs",
   "native-output-format.mjs",
   "native-image-invocation.mjs",
+  "native-installed-capability.mjs",
+  "native-image-adapter.mjs",
   "native-image-tool.mjs",
   "native-image-transport.mjs",
   "native-office-format.mjs",
