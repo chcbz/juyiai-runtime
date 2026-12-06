@@ -1231,6 +1231,22 @@ export class SkillInstallManager {
     return this._baseEvidence(state, record, record.state === 'RECEIVED' ? 'NOT_STARTED' : 'UNKNOWN', 'INTEGRITY_UNPROVEN')
   }
 
+  /** One-time skill-management migration, never invoked by startup, catalog reads or business requests. */
+  backfillInstructionDigests() {
+    return this._withLockSync('backfill-installed-instructions', () => {
+      const state = this._load()
+      let updated = 0
+      for (const installation of Object.values(state.installations)) {
+        if (installation.target.kind !== 'INSTRUCTION' || installation.instructionSha256) continue
+        const row = this._verifiedInstallation(state, installation.target.skillInstallationId)
+        const bytes = readFileSync(resolve(row.packageRoot, 'SKILL.md'), { flag: constants.O_RDONLY | constants.O_NOFOLLOW })
+        installation.instructionSha256 = sha256Hex(bytes); updated++
+      }
+      if (updated) this._save(state)
+      return updated
+    })
+  }
+
   // Business discovery only reads the installation journal. It never grants an execution mount.
   installedDescriptors({ includeRetained = false, skillInstallationId = null } = {}) {
     const state = this._load()

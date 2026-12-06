@@ -311,6 +311,17 @@ test('upgrade and policy keep old tasks on exact immutable installation/package/
   assert.equal(f.manager.listInstalledSkills().length, 1, 'historical installed versions must not grow the registration catalog')
 })
 
+test('legacy instructions are refreshed explicitly by management, not by business discovery', async t => {
+  const f = setup(t), pkg = f.add(packageFixture()), prepare = command(pkg.target)
+  await f.manager.handle(prepare); await f.manager.handle(activate(prepare))
+  const state = f.manager._load(); delete Object.values(state.installations)[0].instructionSha256; f.manager._save(state)
+  const manager = restart(f)
+  assert.throws(() => manager.readInstalledInstructions(manager.installedDescriptors()[0]), /management refresh/)
+  assert.equal(manager.backfillInstructionDigests(), 1)
+  assert.match(manager.readInstalledInstructions(manager.installedDescriptors()[0]), /1\.0\.0/)
+  assert.equal(manager.backfillInstructionDigests(), 0)
+})
+
 test('retained manifest/marker/hardlink/symlink tampering cannot override trusted package identity', async t => {
   for (const kind of ['manifest', 'marker', 'hardlink', 'symlink', 'view']) await t.test(kind, async t => {
     const f = setup(t), pkg = f.add(packageFixture({ executable: true })), prepare = command(pkg.target)
