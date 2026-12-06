@@ -176,8 +176,7 @@ export class NativeExecutionProfileRuntime extends IsolatedEngineProfileRuntime 
       phase('egress-attach')
       const network = await egress.attach(); checkActive()
       phase('initialize-and-seal')
-      // The bound model catalog digest, not the model/list response, defines this execution.
-      const readback = await this._initializeAndSeal(adapter, { discoverModels:false }); checkActive(); verifyNativeExecutionConfig(readback, layout.binding.webSearch, this.nativeModelCatalog)
+      const readback = await this._initializeAndSeal(adapter); checkActive(); verifyNativeExecutionConfig(readback, layout.binding.webSearch, this.nativeModelCatalog)
       if (!emptyMcpCatalog(adapter.readback.tools)) fail('TYPED_INSPECTION_NATIVE_MCP_CATALOG_NOT_EMPTY')
       adapter.verifyNativeExecutionSkills = async () => {
         checkActive()

@@ -133,7 +133,7 @@ test('production Fast CHAT path emits only real schema-v1 delta/final with exact
   assert.equal(frames[0].payload.deltaSeq, '1')
   assert.equal(frames[1].payload.finalSeq, '1')
   assert.deepEqual(frames[1].payload.resourceReadback, {
-    initialized: true, accountType: 'apiKey', modelCount: 0, toolCount: 0,
+    initialized: true, accountType: 'apiKey', toolCount: 0,
     configDigest: 'sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
     toolCatalogDigest: 'sha256:fe2f3b4ef49492d81cb350fb689bf9f9dff6cfd1817d72d6ff9fe3350e3d5e6a',
     binaryMeasured: false, codexCliVersion: null, binaryIdentityDigest: '',
@@ -287,8 +287,8 @@ test('app-server initialization telemetry preserves RPC order, readback and fail
   const calls = []; adapter.notify = method => calls.push(method)
   adapter.request = async method => { calls.push(method); return { fixture: method } }
   const result = await adapter.initialize()
-  assert.deepEqual(calls, ['initialize', 'initialized', 'account/read', 'model/list', 'config/read', 'mcpServerStatus/list'])
-  assert.deepEqual(Object.keys(result), ['initialize', 'account', 'models', 'config', 'tools'])
+  assert.deepEqual(calls, ['initialize', 'initialized', 'account/read', 'config/read', 'mcpServerStatus/list'])
+  assert.deepEqual(Object.keys(result), ['initialize', 'account', 'config', 'tools'])
   assert.deepEqual(lines[0].timings.map(row => row.phase), calls.filter(method => method !== 'initialized'))
   assert.ok(lines[0].timings.every(row => row.completed && row.durationMs >= 0))
   adapter.request = async () => { throw new Error('private-provider-detail') }
@@ -328,7 +328,7 @@ test('app-server initializes readback and waits for matching real delta/final/te
   child.stdout.write(`${JSON.stringify({ method: 'item/completed', params: { threadId: 'thread-1', turnId: 'turn-1', item: { type: 'agentMessage', text: 'final' } } })}\n`)
   child.stdout.write(`${JSON.stringify({ method: 'turn/completed', params: { threadId: 'thread-1', turn: { id: 'turn-1', items: [], status: 'completed' } } })}\n`)
   const result = await turn; assert.deepEqual(deltas, ['real']); assert.equal(result.content, 'final'); assert.equal(result.turnId, 'turn-1')
-  assert.deepEqual(sent.slice(0, 6).map(frame => frame.method), ['initialize', 'initialized', 'account/read', 'model/list', 'config/read', 'mcpServerStatus/list'])
+  assert.deepEqual(sent.slice(0, 5).map(frame => frame.method), ['initialize', 'initialized', 'account/read', 'config/read', 'mcpServerStatus/list'])
   const threadStart = sent.find(frame => frame.method === 'thread/start'); const turnStart = sent.find(frame => frame.method === 'turn/start')
   assert.deepEqual(adapter.readback.schema, { measured: false })
   assert.equal(Object.hasOwn(threadStart.params, 'instructions'), false); assert.equal(threadStart.params.developerInstructions, '')

@@ -385,11 +385,11 @@ const inspectionOutcomeContract = typed => typed.discussionFacts.schemaVersion =
   validate: raw => validateTypedInspectionOutcome(raw, typed.discussionFacts)
 }
 const inspectionEnvelopeInput = message => ({ type: 'text', text: JSON.stringify(buildContextEnvelope(message)) })
-const inspectionPolicyHashes = (typed, adapter) => ({
+const inspectionPolicyHashes = (typed, adapter, profile) => ({
   enginePolicyHash: typed.manifest.profile.enginePolicyDigest,
   toolPolicyHash: typed.manifest.profile.toolPolicyDigest,
   instructionSourceHash: canonicalSha256({ source: 'runtime-static', instructions: inspectionOutcomeContract(typed).instructions, outputSchema: inspectionOutcomeContract(typed).outputSchema, discussionFacts: typed.discussionFacts }),
-  modelConfigHash: canonicalSha256({ model: adapter?.readback?.models || {}, config: adapter?.readback?.config || {}, contract: typed.manifest.profile.engineContractId })
+  modelConfigHash: canonicalSha256({ model: profile.chatModel || profile.codexModel || 'default', effort: profile.chatReasoningEffort || '', config: adapter?.readback?.config || {}, contract: typed.manifest.profile.engineContractId })
 })
 const inspectionEngineStateBinding = (message, typed, requestKey) => freeze({
   schemaVersion: 1, requestKey, authorizationId: typed.authorizationId, manifestDigest: typed.manifestDigest,
@@ -524,7 +524,7 @@ export const runTypedInspection = async (profile, message, {
   const selectedAdapter = adapter || await profileRuntime.openAdapter(materialized.directory, requestKey, inspectionEngineStateBinding(message, typed, requestKey))
   let preserveAdapter = false; let binding = null; let key = '' ; let accepted = null
   try {
-    const hashes = inspectionPolicyHashes(typed, selectedAdapter)
+    const hashes = inspectionPolicyHashes(typed, selectedAdapter, profile)
     key = buildThreadKey({
       tenantId: message.tenantId, clientId: message.clientId, ownerJiacn: message.ownerJiacn, profileId: profile.profileId,
       agentId: profile.agentId, conversationId: message.conversationId, mode: 'INSPECT', workspaceScopeHash: 'inspection-private-inputs-v1',

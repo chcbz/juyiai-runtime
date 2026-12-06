@@ -33,7 +33,7 @@ test('effective file-auth validation precedes provider requests and catalog-only
  const config={cli_auth_credentials_store:'file',model_provider:'managed',model_providers:{managed:{base_url:'https://example.invalid/v1',wire_api:'responses',requires_openai_auth:true}}}
  const calls=[];const adapter=Object.assign(Object.create(AppServerAdapter.prototype),{child:{pid:null},readback:{},notify(){},request:async method=>{calls.push(method);return method==='config/read'?{config}:{} }})
  await adapter.initialize({fileAuth:{id:'managed',baseUrl:'https://example.invalid/v1',wireApi:'responses'}})
- assert.ok(calls.indexOf('config/read')<calls.indexOf('model/list'))
+ assert.ok(calls.includes('config/read') && calls.indexOf('config/read')<calls.indexOf('account/read'))
  calls.length=0;config.cli_auth_credentials_store='auto';adapter.readback={}
  await assert.rejects(adapter.initialize({fileAuth:null}),{code:'MODEL_AUTH_CONFIG_INVALID'});assert.equal(calls.includes('model/list'),false);assert.equal(calls.includes('account/read'),false)
  calls.length=0;adapter.readback={};await adapter.initialize({catalogOnly:true});assert.deepEqual(calls,['initialize'])

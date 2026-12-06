@@ -391,9 +391,9 @@ export class IsolatedEngineProfileRuntime {
     adapter.chatFileTools = !nativeView && usesChatFiles(this.profile)
     adapter.typedInspectionEngineState = engineState; adapter.typedInspectionNetworkMode = networkMode; return adapter
   }
-  async _initializeAndSeal(adapter, { discoverModels = true } = {}) {
+  async _initializeAndSeal(adapter) {
     const fileAuth = { id: this.profile.typedInspectionProviderId, baseUrl: adapter.typedInspectionEngineState?.meteredBaseUrl || this.profile.typedInspectionProviderBaseUrl, wireApi: this.profile.typedInspectionProviderWireApi || 'responses' }
-    const readback = await adapter.initialize({fileAuth, discoverModels}); const pid = readback?.processExecutable?.pid
+    const readback = await adapter.initialize({fileAuth}); const pid = readback?.processExecutable?.pid
     if (!Number.isInteger(pid) || pid <= 0) fail('TYPED_INSPECTION_SANDBOX_PROCESS_REQUIRED')
     if (adapter.typedInspectionEngineState?.meteredBaseUrl && readback?.config?.config?.model_providers?.[fileAuth.id]?.supports_websockets !== false) fail('METERED_PROVIDER_WEBSOCKET_CONFIG_INVALID')
     const systemProxyEnabled = readback?.config?.config?.features?.respect_system_proxy === true

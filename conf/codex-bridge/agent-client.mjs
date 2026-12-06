@@ -4683,12 +4683,10 @@ export const runCodex = (profile, message, mode = 'command', overrides = {}) => 
 const FAST_CHAT_INSTRUCTIONS = CHAT_CONTEXT_INSTRUCTIONS
 const appServerReadbackSummary = adapter => {
   const readback = adapter?.readback || {}
-  const models = Array.isArray(readback.models?.data) ? readback.models.data : (Array.isArray(readback.models) ? readback.models : [])
   const tools = Array.isArray(readback.tools?.data) ? readback.tools.data : (Array.isArray(readback.tools?.tools) ? readback.tools.tools : (Array.isArray(readback.tools) ? readback.tools : []))
   return {
     initialized: Boolean(readback.initialize),
     accountType: readback.account?.account?.type || readback.account?.type || 'unknown',
-    ...(readback.models === null ? {} : { modelCount: models.length }),
     toolCount: tools.length,
     configDigest: canonicalSha256(readback.config || {}),
     toolCatalogDigest: canonicalSha256(readback.tools || {}),
@@ -4813,7 +4811,7 @@ export const runFastChat = async (profile, message, {
     const effectiveInstructionSourceHash = instructionSourceHash
       ? (typedRequest ? canonicalSha256({ base: instructionSourceHash, typedContractBinding }) : instructionSourceHash)
       : canonicalSha256({ source: 'runtime-static', instructions: developerInstructions, ...(typedRequest ? { typedContractBinding } : {}) })
-    const effectiveModelConfigHash = modelConfigHash || canonicalSha256({ model: profile.chatModel || profile.codexModel || 'default', effort: profile.chatReasoningEffort || '', ...(conversationState ? { configDigest: (conversationState.memoryConfigDigest || conversationState.configDigest) } : { models: selectedAdapter.readback?.models || {}, config: selectedAdapter.readback?.config || {} }) })
+    const effectiveModelConfigHash = modelConfigHash || canonicalSha256({ model: profile.chatModel || profile.codexModel || 'default', effort: profile.chatReasoningEffort || '', ...(conversationState ? { configDigest: (conversationState.memoryConfigDigest || conversationState.configDigest) } : { config: selectedAdapter.readback?.config || {} }) })
     const key = buildThreadKey({ tenantId: message.tenantId, clientId: message.clientId, ownerJiacn: message.ownerJiacn, profileId: profile.profileId, agentId: profile.agentId, conversationId: message.conversationId, mode: 'CHAT', workspaceScopeHash: 'none', cwd: chatWorkdir, enginePolicyHash: effectiveEnginePolicyHash, toolPolicyHash: effectiveToolPolicyHash, instructionSourceHash: effectiveInstructionSourceHash, modelConfigHash: effectiveModelConfigHash, conversationGeneration: String(message.conversationGeneration), taskAuthorityDigest: chatTaskAuthorityDigest(message) })
     metrics.queueAt = Date.now()
     const prior = materials ? bindingStore?.get(key) || null : bindingStore?.get(key)

@@ -118,8 +118,7 @@ export class TypedInspectionProfileRuntime extends IsolatedEngineProfileRuntime 
       slot.adapter = await this._spawnAdapter({ inputDirectory:slot.inputs, engineState:slot.state, schemaMeasurement:schema,
         networkMode:'provider-restricted', proxyUrl:slot.egress.proxyUrl }); checkActive()
       await slot.egress.bindOwner(slot.adapter.child, this.bwrap); await slot.egress.attach(); checkActive()
-      // This conversation binds its model via its staged config digest.
-      await this._initializeAndSeal(slot.adapter, { discoverModels:false }); checkActive()
+      await this._initializeAndSeal(slot.adapter); checkActive()
       if (!emptyMcpCatalog(slot.adapter.readback.tools)) fail('TYPED_INSPECTION_NATIVE_MCP_CATALOG_NOT_EMPTY')
     })()
     try { await slot.start; checkActive() }
@@ -301,7 +300,7 @@ export class TypedInspectionProfileRuntime extends IsolatedEngineProfileRuntime 
       const toolPolicyDigest = canonicalSha256({ policy: 'MANIFEST_READ_ONLY', mcpCatalogEmptyMeasured: true, mcpCatalogNotStrictNoToolsProof: true, webSearch: 'disabled', adapterDeniedRequests: 'command|file|permission|network|mcp|dynamic-tool|tool', bootstrapCredential: 'removed-before-model-turn', sandboxPolicy: chatFileTools ? { permissionProfile: CHAT_FILE_PERMISSION_PROFILE, tempWritable: true, networkAccess: false } : { type: 'readOnly', networkAccess: false }, filesystem: mounts, ...(chatFileTools ? { toolchainDigest, chatFileTools } : {}) })
       const inputPolicyDigest = canonicalSha256({ sourcesStrictlyOrdered: true, requestDirectoryReadOnly: true, supportedInputs })
       const binding = Object.freeze({ profileId, engineContractId, enginePolicyDigest, toolPolicyDigest, inputPolicyDigest })
-      const nativeProbe = { schemaVersion: 1, schemaContractId: schemaMeasurement.schemaContractId, processExecutable: isolatedReadback.processExecutable, bwrap: this.bwrap, view, isolatedConfigDigest: isolatedState.configDigest, credentialIsolation: isolatedReadback.credentialIsolation, executionNetworkReadback: executionNetworkAttestation, providerSystemProxyEnabled: executionReadback?.providerSystemProxy?.enabled === true, providerCaTrust: executionReadback?.providerCaTrust || null, modelCount: Array.isArray(isolatedReadback.models?.data) ? isolatedReadback.models.data.length : null, mcpCatalogCount: isolatedReadback.tools.data.length }
+      const nativeProbe = { schemaVersion: 1, schemaContractId: schemaMeasurement.schemaContractId, processExecutable: isolatedReadback.processExecutable, bwrap: this.bwrap, view, isolatedConfigDigest: isolatedState.configDigest, credentialIsolation: isolatedReadback.credentialIsolation, executionNetworkReadback: executionNetworkAttestation, providerSystemProxyEnabled: executionReadback?.providerSystemProxy?.enabled === true, providerCaTrust: executionReadback?.providerCaTrust || null, mcpCatalogCount: isolatedReadback.tools.data.length }
       const nativeAttestation = buildTypedInspectionNativeAttestation({ schemaMeasurement, bwrap: this.bwrap, view, isolatedConfigDigest: isolatedState.configDigest, mcpCatalogCount: isolatedReadback.tools.data.length, executionNetworkAttestation, chatFileTools, toolchainDigest })
       const nativeAttestationDigest = canonicalSha256(nativeAttestation)
       const providerModel = String(this.profile.chatModel || this.profile.codexModel || '')

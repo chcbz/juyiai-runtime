@@ -269,14 +269,14 @@ test('instruction-only conversation starts with an empty tool catalog and keeps 
   } finally { f.adapter.close() }
 })
 
-test('only command-only local probes omit model discovery; they cannot start or resume model work', async () => {
+test('initialization omits model discovery; command-only local probes cannot start or resume model work', async () => {
   for (const local of [true, false]) {
     // The same string from a wire DTO is not the process-local symbol.
     const f = fixture({ ...execution(), 'local-command-probe': true, ...(local ? { [LOCAL_COMMAND_PROBE]: true } : {}) })
     try {
       const rb = await f.adapter.initialize()
-      assert.deepEqual(f.sent.map(x => x.method), ['initialize', 'initialized', 'account/read', ...(local ? [] : ['model/list']), 'config/read', 'mcpServerStatus/list'])
-      assert.equal(rb.models === null, local)
+      assert.deepEqual(f.sent.map(x => x.method), ['initialize', 'initialized', 'account/read', 'config/read', 'mcpServerStatus/list'])
+      assert.equal(Object.hasOwn(rb, 'models'), false)
       if (local) {
         for (const m of ['thread/start', 'thread/resume', 'turn/start']) await assert.rejects(f.adapter.request(m), /LOCAL_COMMAND_PROBE_HAS_NO_MODEL_TURN/)
         assert.equal(f.sent.length, 5)
@@ -289,8 +289,8 @@ test('only command-only local probes omit model discovery; they cannot start or 
 for (const mode of ['conversation', 'native']) test(`${mode} can start its bound turn without requesting model inventory`, async () => {
   const f = fixture(mode === 'native' ? execution() : null)
   try {
-    const readback = await f.adapter.initialize({ discoverModels:false })
-    assert.equal(readback.models, null)
+    const readback = await f.adapter.initialize()
+    assert.equal(Object.hasOwn(readback, 'models'), false)
     assert.deepEqual(f.sent.map(frame => frame.method), ['initialize', 'initialized', 'account/read', 'config/read', 'mcpServerStatus/list'])
     await f.adapter.startOrResumeThread(null,{cwd:mode === 'native' ? '/execution' : '/chat',model:'bound-model'})
     const running = start(f); await tick(); completed(f)

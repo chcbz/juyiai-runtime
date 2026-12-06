@@ -64,7 +64,7 @@ test('sandbox initialize response precedes one executable check; business readba
   })
   try {
     await adapter.initialize()
-    assert.deepEqual(order, ['initialize', 'verify', 'initialized', 'account/read', 'model/list', 'config/read', 'mcpServerStatus/list'])
+    assert.deepEqual(order, ['initialize', 'verify', 'initialized', 'account/read', 'config/read', 'mcpServerStatus/list'])
   } finally { adapter.close() }
 })
 

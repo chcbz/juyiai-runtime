@@ -474,7 +474,7 @@ export class AppServerAdapter extends EventEmitter {
     this.nextId = 1; this.pending = new Map(); this.buffer = ''; this.stderrBytes = 0; this.closed = false
     this.childClosed = false
     child.once('close', () => { this.childClosed = true })
-    this.turns = new Map(); this.readback = { initialize: null, account: null, models: null, config: null, tools: null, eventMethods: [], schema: schemaMeasurement || { measured: false } }
+    this.turns = new Map(); this.readback = { initialize: null, account: null, config: null, tools: null, eventMethods: [], schema: schemaMeasurement || { measured: false } }
     this.send = send || (frame => child.stdin.write(`${JSON.stringify(frame)}\n`))
     child.stdout.on('data', chunk => this._onData(chunk.toString('utf8')))
     child.stderr?.on('data', chunk => { this.stderrBytes += chunk.length; if (this.stderrBytes > this.maxStderrBytes) this.close(new Error('APP_SERVER_STDERR_LIMIT')) })
@@ -495,7 +495,7 @@ export class AppServerAdapter extends EventEmitter {
     })
   }
   notify(method, params = {}) { if (!this.closed) this.send({ method, params }) }
-  async initialize({ catalogOnly = false, fileAuth = undefined, discoverModels = true } = {}) {
+  async initialize({ catalogOnly = false, fileAuth = undefined } = {}) {
     const timings = []
     const measured = async (phase, operation) => {
       const started = performance.now(); let completed = false
@@ -519,9 +519,6 @@ export class AppServerAdapter extends EventEmitter {
         assertFileAuthConfig(this.readback.config, fileAuth)
       }
       this.readback.account = await measured('account/read', () => this.request('account/read', { refreshToken: false }))
-      // Model discovery is inventory, not turn admission. Only omit it for callers
-      // whose binding does not consume the returned catalog.
-      if (discoverModels && !this.nativeExecution?.[LOCAL_COMMAND_PROBE]) this.readback.models = await measured('model/list', () => this.request('model/list', {}))
       if (fileAuth === undefined) this.readback.config = await measured('config/read', () => this.request('config/read', {}))
       this.readback.tools = await measured('mcpServerStatus/list', () => this.request('mcpServerStatus/list', { detail: 'toolsAndAuthOnly' })).catch(error => ({ unavailable: true, reason: error.code || error.message }))
       return this.readback
