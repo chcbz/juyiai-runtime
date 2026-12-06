@@ -79,8 +79,8 @@ export async function runNativeExecution({ command, inputs, entries, store, chec
   const networkAccess = selectedNetworkAccess(skillConfiguration)
   const session = new NativeArtifactSession({ store, checkActive, validateSnapshot: validateNativeOutputSnapshot })
   const requestKey = `native:${command.executionId}:${command.snapshotDigest}`
-  const firstTurnHasSelectedSkill = command.usageMode !== 'RESPONSE_V2' && entries.length === 1
-  const policy = {cwd:'/execution', model, effort, developerInstructions:firstTurnHasSelectedSkill && !store.read('native-thread') ? nativeDeveloperInstructions.replace(defaultSkillReading, suppliedSkillReading) : nativeDeveloperInstructions}
+  const firstTurnHasSelectedSkill = command.usageMode !== 'RESPONSE_V2' && entries.length === 1 && !store.read('native-thread')
+  const policy = {cwd:'/execution', model, effort, developerInstructions:firstTurnHasSelectedSkill ? nativeDeveloperInstructions.replace(defaultSkillReading, suppliedSkillReading) : nativeDeveloperInstructions}
   const binding = nativeExecutionRequestBinding(command)
   const existing = store.read('native-thread'), attempted = store.read('native-start-attempt')
   // A valid lease can permit local reconciliation without permitting a new model turn.
@@ -181,6 +181,11 @@ export async function runNativeExecution({ command, inputs, entries, store, chec
     }
     const input = [{ type: 'text', text: JSON.stringify({ instruction: command.instruction, parameters: command.parameters,
       files: inputs.map(item => ({ inputRef: item.inputRef, path: `/inputs/${item.inputRef}`, contentMimeType: item.contentMimeType })), outputs: command.outputs }) }]
+    if (firstTurnHasSelectedSkill) {
+      const name = entries[0].descriptor.skillKey
+      if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) fail('NATIVE_EXECUTION_SKILL_INVALID')
+      input.push({ type: 'skill', name, path: `/state/codex-home/skills/${name}/SKILL.md` })
+    }
     // Native visual carriers are original files, not inferred from file names.
     for (const item of inputs) if (['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(item.contentMimeType)) input.push({ type: 'localImage', path: `/inputs/${item.inputRef}` })
     store.write('native-start-attempt', { threadId: thread.threadId, clientUserMessageId: command.messageId, requestedModel: model || null })
