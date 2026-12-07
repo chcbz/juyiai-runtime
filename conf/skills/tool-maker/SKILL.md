@@ -2,7 +2,7 @@
 name: tool-maker
 description: 在密议中创建、预览、修改、发布或下架用户自己的聚义工具。默认只保存草稿；区分仅凭码和首页可见，不处理付款。
 metadata:
-  version: "1.3.0"
+  version: "1.4.0"
 ---
 # 工具制作
 
@@ -26,6 +26,6 @@ metadata:
 - 在微信中，「获得成果」是经宿主读取本人有权访问的固定版本文件，再走原生下载/分享，不等于保存相册。超过宿主单文件上限要说明限制。原生返回可能重建网页，只能按当前身份恢复原工具、原事项并读取状态，不得重新提交。分享只分享工具码，不含事项、材料、输入内容或凭据。
 - 微信选聊天文件和选择已有个人资料是不同动作。只允许声明运行平台为该工具开放的动作，不因工作台支持就宣称工具页也支持。若返回 false，告知用户并建议本版仅收文本，不静默丢弃参考资料。
 
-若本次 capabilities 明确含 `codeBundle.version=1`，可用 `operation:code` 生成真实前端代码，实现页面交互。文档包含 title、description、operation、files；files 正好包含 `index.html`、`style.css`、`main.js` 三个 UTF-8 文本（总计不超过 32768 字节）。HTML 写页面主体，CSS 与 JS 分别写入对应文件，宿主负责加载；不引用外部脚本、样式或网络。`operation:code` 仅本地运行。若 `taskCapabilities` 包含所需能力，事项工具使用 `operation:task`、原有固定价格及执行字段，并加同格式 files。`juyi.tasks.submit({text})` 只申请办理，由宿主向用户确认；`juyi.tasks.watch(callback)` 监听当前事项也能恢复已接单页面，回调收到 `{status,outputs}`，其中 ready 后可取 `outputId`、`mime`。`juyi.outputs.readPreview(outputId)` 返回可预览图片 Blob，自行展示并释放 object URL；`juyi.outputs.download(outputId)` 经宿主确认保存。不可把 submit 成功当成交付完成、不收集账号令牌、不假装选择资料。保存草稿不等于上线。
+若本次 capabilities 明确含 `codeBundle.version=1`，可用 `operation:code` 生成真实前端代码，实现页面交互。文档包含 title、description、operation、files；files 正好包含 `index.html`、`style.css`、`main.js` 三个 UTF-8 文本（总计不超过 32768 字节）。HTML 写页面主体，CSS 与 JS 分别写入对应文件，宿主负责加载；不引用外部脚本、样式或网络。`operation:code` 仅本地运行。若 `taskCapabilities` 包含所需能力，事项工具使用 `operation:task`、原有固定价格及执行字段，并加同格式 files。由工具 HTML 自行绘制办理按钮、价格提示、进度及结果。按钮的真实 click 处理函数内，在任何 await 之前调用 `juyi.tasks.submit({text})`，即按固定价格提交一次；宿主不会再画按钮或要求二次确认。禁用重复点击；不要在加载、输入、恢复、watch 或计时器中提交。匿名用户授权返回后需重新点击；`juyi.tasks.watch(callback)` 监听当前事项也能恢复已接单页面，回调收到 `{status,outputs}`，其中 ready 后可取 `outputId`、`mime`。`juyi.outputs.readPreview(outputId)` 返回可预览图片 Blob，自行展示并释放 object URL；`juyi.outputs.download(outputId)` 从作者下载按钮的真实 click 中调用，走宿主原生下载能力。不可把 submit 成功当成交付完成、不收集账号令牌、不假装选择资料。保存草稿不等于上线。
 
-若回执 `wechat.selection=codeTaskHostConfirmationOnly`，选择资料在带 files 的事项工具的宿主核价确认区：用户可加自己资料的固定版本；小程序可选择微信聊天文件，返回后确认，再下单。工具脚本只提交 text，不得索取文件字节、token 或伪造资料引用；宿主把用户确认的资料随普通事项原子提交。匿名纯前端页面不提供此能力。
+需要选材时仅在契约允许且运行时提供 `juyi.materials.pick` 时，由作者页面的选材按钮在真实 click 中调用 `juyi.materials.pick({text})` 打开受控选择器，text 为当前输入。工具不读取文件字节、身份或令牌。宿主将所选固定版本绑定到事项；没有该能力则如实提示。
