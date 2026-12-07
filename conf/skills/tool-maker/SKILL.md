@@ -2,11 +2,11 @@
 name: tool-maker
 description: 在密议中创建、预览、修改、发布或下架用户自己的聚义工具。默认只保存草稿；区分仅凭码和首页可见，不处理付款。
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
 ---
 # 工具制作
 
-仅通过本次已授权的领域接口操作；不请求用户密码、令牌、服务器登录、项目源码或部署。工具文档只描述输入、交付和动作；不执行生成的 HTML/JS，不指定 API、微信页面路径、凭据或付款命令。若目标超出范围，说明具体缺项。
+仅通过本次已授权的领域接口操作；不请求用户密码、令牌、服务器登录、项目源码或部署。旧格式工具文档只描述输入、交付和动作；无 codeBundle 能力时不执行生成的 HTML/JS，不指定 API、微信页面路径、凭据或付款命令。若目标超出范围，说明具体缺项。
 
 使用 `python3 -B scripts/tool.py lookup|commit|receipt`，标准输入为单个 JSON 对象。HTTP 非 200、未知、冲突或缺少真实回执不能报告成功。结果不明，用相同请求体查询 `receipt`，不要重新创建。草稿不发链接。用户提出修改时默认只编辑草稿，即使此前已发布。
 
@@ -25,3 +25,5 @@ metadata:
 - 事项草稿用 `operation:task`；除标题、说明、operation 外完整提供 `agentId`（用户选定的真实承办者）、`skillKey`、`inputLabel`（单个文本输入）、`delivery`（一次交付的验收标准）、`output`（按契约）、`priceWen`（作者指定的非负整数总价，单位文）。不猜测 Agent ID、技能或价格，不额外估算模型费。编辑也提交完整文档；修改草稿不改变旧发布版。
 - 在微信中，「获得成果」是经宿主读取本人有权访问的固定版本文件，再走原生下载/分享，不等于保存相册。超过宿主单文件上限要说明限制。原生返回可能重建网页，只能按当前身份恢复原工具、原事项并读取状态，不得重新提交。分享只分享工具码，不含事项、材料、输入内容或凭据。
 - 微信选聊天文件和选择已有个人资料是不同动作。只允许声明运行平台为该工具开放的动作，不因工作台支持就宣称工具页也支持。若返回 false，告知用户并建议本版仅收文本，不静默丢弃参考资料。
+
+若本次 capabilities 明确含 `codeBundle.version=1`，可用 `operation:code` 生成真实前端代码，取代固定算术模板。文档包含 title、description、operation、files；files 正好包含 `index.html`、`style.css`、`main.js` 三个 UTF-8 文本（总计不超过 32768 字节）。HTML 写页面主体，CSS 与 JS 分别写入对应文件，宿主负责加载；不引用外部脚本、样式或网络。`operation:code` 仅本地运行。若 `taskCapabilities` 包含所需能力，事项工具使用 `operation:task`、原有固定价格及执行字段，并加同格式 files。`juyi.tasks.submit({text})` 只申请办理，由宿主向用户确认；`juyi.tasks.watch(callback)` 监听当前事项也能恢复已接单页面，回调收到 `{status,outputs}`，其中 ready 后可取 `outputId`、`mime`。`juyi.outputs.readPreview(outputId)` 返回可预览图片 Blob，自行展示并释放 object URL；`juyi.outputs.download(outputId)` 经宿主确认保存。不可把 submit 成功当成交付完成、不收集账号令牌、不假装选择资料。保存草稿不等于上线。

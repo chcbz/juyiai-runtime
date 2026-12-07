@@ -19,7 +19,8 @@ def exchange(verb, payload, connection):
         if verb not in ('commit', 'lookup', 'receipt') or not isinstance(payload, dict):
             raise ValueError('工具操作或输入格式无效')
         connection.request('POST', '/quick-tools/' + verb,
-                           json.dumps({'payload': payload}), {'Content-Type': 'application/json'})
+                           json.dumps({'payload': payload}, ensure_ascii=False, separators=(',', ':')).encode('utf-8'),
+                           {'Content-Type': 'application/json; charset=utf-8'})
         response = connection.getresponse()
         if response.status != 200:
             raise ValueError('工具操作未确认（HTTP %d）' % response.status)
