@@ -164,10 +164,8 @@ export class NativeExecutionProfileRuntime extends IsolatedEngineProfileRuntime 
       if (!egress) {
         phase('egress-start'); egress = this.egressFactory(egressOptions); await egress.start(); checkActive()
       }
-      // Recheck bytes/identities after asynchronous setup, immediately before bind.
-      phase('layout-recheck')
-      const current = prepareNativeExecutionLayout({ ...layout, nativeExecution, toolchain: this.nativeToolchain, stateRoot: this.stateRoot, sourceHome: this.profile.codexHome })
-      if (current.digest !== layout.digest) fail('NATIVE_EXECUTION_ADAPTER_BINDING_CONFLICT')
+      // _spawnAdapter remeasures this layout inside its spawn callback, after any
+      // asynchronous binary verification and immediately before invoking bwrap.
       phase('adapter-spawn')
       adapter = await this._spawnAdapter({ inputDirectory: layout.inputDirectory, engineState, schemaMeasurement: schema,
         networkMode: 'provider-restricted', proxyUrl: egress.proxyUrl,

@@ -127,7 +127,7 @@ test('native preparation timings separate phases without exposing payloads or ch
     const timing = lines.find(line => line.event === 'native-execution-prepare-timing')
     assert.equal(timing.ready, true)
     assert.deepEqual(timing.timings.map(row => row.phase), ['binary-measure', 'request-state-and-skill-view',
-      'egress-start', 'layout-recheck', 'adapter-spawn', 'egress-bind', 'egress-attach', 'initialize-and-seal', 'skill-discovery'])
+      'egress-start', 'adapter-spawn', 'egress-bind', 'egress-attach', 'initialize-and-seal', 'skill-discovery'])
     assert.ok(timing.timings.every(row => Number.isFinite(row.durationMs) && row.durationMs >= 0))
     assert.ok(!JSON.stringify(timing).includes('nonfunctional-isolation-fixture'))
     await runtime.releaseAdapter(f.binding.requestKey)
