@@ -1453,6 +1453,11 @@ export class SkillInstallManager {
     return receipt.correlationId === envelope.messageId && receipt.requestId === envelope.requestId
       && ['skillChangeId', 'commandId', 'attempt'].every(key => receipt.data[key] === envelope.data[key])
   }
+  hasPendingRecovery() {
+    const state = this._load()
+    return Object.values(state.commands).some(row => !row.receipt && (row.result || row.state === 'RECEIVED')) ||
+      Object.values(state.messages).some(({ ack }) => !this._command(state, ack.data.commandId)?.receipt)
+  }
   replayAcks(sendFn = this.sendResultFn) {
     if (!this.session || typeof sendFn !== 'function') return 0
     const state = this._load()

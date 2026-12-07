@@ -152,9 +152,9 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
       };
       // Resume can await this subject's durable/native reconciliation. Never let
       // that network work hold the shared presence loop or stack duplicate work.
-      const resume = () => {
+      const resume = (heartbeat = false) => {
         if (replay || !admitted || !channelConfirmed) return;
-        replay = Promise.resolve().then(() => executor.resume()).catch(error => logger('runtime-replay-failed', { code: error.code || 'REPLAY_FAILED' }));
+        replay = Promise.resolve().then(() => executor.resume({ heartbeat })).catch(error => logger('runtime-replay-failed', { code: error.code || 'REPLAY_FAILED' }));
         void replay.finally(() => { replay = null; });
       };
       const disconnect = () => { reportCosts=costProfileReporter();profileSequence=0n;profileSha=null;recheckProfile=null;registrationEpoch++; channelState = 'disconnected'; lastPresenceAckAt = null; registeredAt = null; serviceReadyAt = null; channelConfirmed = false; managementSession = null; observer?.disconnect(); executor.disconnected(); client.invalidateSession(); };
@@ -397,7 +397,7 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
           if (!healthy) { declaredHealthy = false; executor.suspendAdmission(); }
           else if (!declaredHealthy) register();
           if (channelConfirmed) {
-            resume();
+            resume(true);
             void Promise.resolve(executor.reconcilePositionSkills?.()).catch(error => {
               if (error.status !== 404) logger('position-skill-reconciliation-deferred', { code: error.code || 'POSITION_UNAVAILABLE' });
             });

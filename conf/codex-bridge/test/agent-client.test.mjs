@@ -4751,3 +4751,27 @@ test('unknown or native-versioned commands cannot fall back to a generic task ex
     }), { code: 'UNSUPPORTED_EXECUTION_PROTOCOL' })
   }
 })
+
+test('idle health reuses only verified empty cross-writer ACK evidence, never accepts changed bytes', () => {
+  const rootDir = temporaryDirectory(); let writes = 0
+  const box = new AckOutbox({ rootDir, profile, fs: { fsyncSync(fd) { writes++; fsyncSync(fd) } } })
+  box.initialize(); box.checkHealth(); assert.equal(box.unchangedEmpty(), true); writes = 0
+  for (let i = 0; i < 3; i++) box.checkHealth()
+  assert.equal(writes, 0)
+  writeFileSync(box.sequencePath, '{}'); assert.equal(box.unchangedEmpty(), false)
+  assert.throws(() => box.checkHealth()); assert.equal(box.unchangedEmpty(), false)
+})
+
+test('steady presence leaves native poller in place; outstanding ACK and cleanup retry on next heartbeat', async () => {
+  const calls = []; let empty = true
+  const processor = { inbox: { count: () => 0 }, paused: false,
+    replayAcks: async () => { calls.push('ack'); return false }, resume: () => calls.push('resume') }
+  const state = { processor, nativeWorkNotifications: 1, conversationNativeLane: {}, conversationNativeWakeup: { eventDriven: true },
+    ackOutbox: { unchangedEmpty: () => empty }, executionReportOutbox: { sendPending() {} }, skillInstallManager: { hasPendingRecovery: () => false } }
+  const { serviceRuntimeRecovery } = await import('../agent-client.mjs'); const tick = () => serviceRuntimeRecovery(state, {}, 'unused', () => {}, true)
+  const loop = state.conversationNativeWakeup
+  for (let i = 0; i < 3; i++) await tick()
+  assert.equal(state.conversationNativeWakeup, loop); assert.deepEqual(calls, [])
+  empty = false; await tick(); await tick(); empty = true; processor.runtimeCleanupFailure = 'unconfirmed'; await tick()
+  assert.deepEqual(calls, ['ack','ack','ack']); assert.equal(state.conversationNativeWakeup, loop)
+})

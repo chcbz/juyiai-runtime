@@ -2358,6 +2358,37 @@ export class AckOutbox {
       }))
   }
 
+  // A scheduling/health hint only, never ACK delivery authority. Cache ONLY a
+  // proven empty FIFO: in-place edits to nonempty records need the locked read.
+  _emptyEvidenceStamp() {
+    if (this.fs.existsSync(this.highWaterIntentPath)) return null
+    const paths = [this.acksDir, this.quarantineDir, this.highWaterDir, this.sequencePath,
+      this.highWaterInitializedPath, this.highWaterCheckpointPath]
+    return paths.map(path => {
+      const st = this.fs.lstatSync(path, { bigint: true })
+      if (st.isSymbolicLink() || typeof st.ctimeNs !== 'bigint') throw new Error('ACK_EVIDENCE_STAMP_UNAVAILABLE')
+      return `${st.dev}:${st.ino}:${st.ctimeNs}:${st.size}`
+    }).join('/')
+  }
+
+  unchangedEmpty() {
+    if (!this.emptyEvidenceStamp || this.hasCorruption() || this.fs.existsSync(this.lockPath)) return false
+    try { return this._emptyEvidenceStamp() === this.emptyEvidenceStamp } catch { return false }
+  }
+
+  checkHealth() {
+    if (this.unchangedEmpty()) return
+    this.emptyEvidenceStamp = null
+    this._withSequenceLock('health-scan', () => {
+      // Never adopt changed evidence as if it had already passed validation.
+      const stamp = () => { try { return this._emptyEvidenceStamp() } catch { return null } }
+      const before = stamp()
+      this._assertHealthy()
+      const pending = this._pendingEnvelopesLocked()
+      if (!pending.length && before && before === stamp()) this.emptyEvidenceStamp = before
+    })
+  }
+
   pendingEnvelopes() {
     return this.withPendingEnvelopesLocked('replay-scan', pending => pending)
   }
@@ -3574,6 +3605,7 @@ export class AgentMessageProcessor {
   }
 
   async _cleanupRuntimeTerminals() {
+    this.runtimeCleanupFailure = null
     if (typeof this.onCommandTerminalConfirmed !== 'function') return
     const index = this.inbox.commandStateIndex()
     for (const entry of this.ledger.listEntries()) {
@@ -5390,6 +5422,29 @@ export const stopNativeConversationPoller = state => {
   clearInterval(state.conversationNativePollTimer)
   state.conversationNativePollTimer = null
 }
+// Ordinary presence retries outstanding work without resetting stable native discovery.
+export async function serviceRuntimeRecovery(state, profile, apiOrigin, sendReport, heartbeat) {
+  const processor = state.processor
+  const needsPoller = Boolean(state.conversationNativeLane || state.chatUsageDelivery)
+  const steady = heartbeat && !processor.paused && (!needsPoller ||
+    state.conversationNativeWakeup?.eventDriven === (state.nativeWorkNotifications === 1))
+  if (!steady || processor.inbox.count('recovery')) await state.processor.reconcileE05Results({ nativeFetch: state.runtimeTransport.nativeFetch, apiOrigin: apiOrigin })
+  const idleAcks = steady && state.ackOutbox.unchangedEmpty() && !processor.runtimeCleanupFailure
+  const confirmed = idleAcks || await processor.replayAcks()
+  if ((!steady || processor.chatAckOutbox?.count() || processor.chatInbox?.count('pending') || processor.chatInbox?.count('recovery') || processor.inbox.count('pending')) && state.runtimeTransport.ready() && confirmed) processor.resume()
+  state.executionReportOutbox.sendPending(sendReport)
+  if (!steady || state.skillInstallManager.hasPendingRecovery()) {
+    state.skillInstallManager.replayAcks()
+    await state.skillInstallManager.resumePendingCommands()
+    const skillReplayToken = state.skillInstallManager.session
+    startBoundedSkillResultReplay({ manager: state.skillInstallManager, replayToken: skillReplayToken,
+      isStable: () => state.runtimeTransport?.reportReady() && state.skillInstallManager.session === skillReplayToken })
+  }
+  if (!steady && state.runtimeTransport.ready()) {
+    startNativeConversationPoller(profile, state)
+    // New executions use the protocol5 native conversation poll, never an image lane.
+  }
+}
 export const startNativeConversationPoller = (profile, state) => {
   stopNativeConversationPoller(state)
   if ((!state?.conversationNativeLane && !state?.chatUsageDelivery) || !/^AgentRuntime rts1_[0-9a-f]{64}$/.test(state.workspaceFileRuntimeAuthHeader || '')) return
@@ -6503,7 +6558,7 @@ export const createRuntimeExecutionHost = ({ agents, runtimeInstanceId, apiOrigi
         durableStateHealthy: () => {
           const state = entry.state
           if (!state || state.disposed || state.processor.failClosedError || state.ledger.hasCorruption() || state.ackOutbox.hasCorruption()) return false
-          try { state.ackOutbox.pendingEnvelopes(); return state.skillInstallManager.isHealthy() } catch { return false }
+          try { state.ackOutbox.checkHealth(); return state.skillInstallManager.isHealthy() } catch { return false }
         },
         registrationPayload: () => ({ ...buildAgentRegistrationPayload(entry.profile, entry.state.nativeBountyExecutionRuntime,
           true, entry.state.appServerAdapter, entry.state.typedInspectionProfileRuntime, entry.state.controlledImageV3SourceRuntime, entry.state.skillRegistry, entry.state.nativeExecutionProfileRuntime, entry.state.textDiscussionProfileRuntime), nativeWorkNotifications: 1 }),
@@ -6518,23 +6573,11 @@ export const createRuntimeExecutionHost = ({ agents, runtimeInstanceId, apiOrigi
           if (frame.messageType === 'command.dispatch') await observeRuntimePhase(logger, subjectKey, 'skill-catalog-refresh', () => refreshMeasuredSkills(state), commandId)
           return result
         },
-        resume: async () => {
+        resume: async ({ heartbeat = false } = {}) => {
           const state = entry.state
           if (!state.runtimeTransport?.reportReady()) return
           state.workspaceFileRuntimeAuthHeader = state.runtimeTransport.headers().Authorization
-          await state.processor.reconcileE05Results({ nativeFetch: state.runtimeTransport.nativeFetch, apiOrigin: origin.origin })
-          const confirmed = await state.processor.replayAcks()
-          if (state.runtimeTransport.ready() && confirmed) state.processor.resume()
-          state.executionReportOutbox.sendPending(envelope => sendRaw(envelope, entry.profile))
-          state.skillInstallManager.replayAcks()
-          await state.skillInstallManager.resumePendingCommands()
-          const skillReplayToken = state.skillInstallManager.session
-          startBoundedSkillResultReplay({ manager: state.skillInstallManager, replayToken: skillReplayToken,
-            isStable: () => state.runtimeTransport?.reportReady() && state.skillInstallManager.session === skillReplayToken })
-          if (state.runtimeTransport.ready()) {
-            startNativeConversationPoller(entry.profile, state)
-            // New executions use the protocol5 native conversation poll, never an image lane.
-          }
+          await serviceRuntimeRecovery(state, entry.profile, origin.origin, envelope => sendRaw(envelope, entry.profile), heartbeat)
         },
         suspendAdmission: () => { const state = entry.state; state.skillRegistry?.setSession(null); state.skillInstallManager?.bindSession(null); state.processor.pause(); stopNativeConversationPoller(state) },
         disconnected: () => { measuredCostProfiles = installedCostProfiles(); const state = entry.state; state.skillRegistry?.setSession(null); state.skillInstallManager?.bindSession(null); state.e05CommandAbort?.abort(); state.processor.pause(); state.ws = null; stopNativeConversationPoller(state); state.workspaceFileRuntimeAuthHeader = '' },
