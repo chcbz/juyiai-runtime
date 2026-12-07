@@ -27,3 +27,5 @@ metadata:
 - 微信选聊天文件和选择已有个人资料是不同动作。只允许声明运行平台为该工具开放的动作，不因工作台支持就宣称工具页也支持。若返回 false，告知用户并建议本版仅收文本，不静默丢弃参考资料。
 
 若本次 capabilities 明确含 `codeBundle.version=1`，可用 `operation:code` 生成真实前端代码，取代固定算术模板。文档包含 title、description、operation、files；files 正好包含 `index.html`、`style.css`、`main.js` 三个 UTF-8 文本（总计不超过 32768 字节）。HTML 写页面主体，CSS 与 JS 分别写入对应文件，宿主负责加载；不引用外部脚本、样式或网络。`operation:code` 仅本地运行。若 `taskCapabilities` 包含所需能力，事项工具使用 `operation:task`、原有固定价格及执行字段，并加同格式 files。`juyi.tasks.submit({text})` 只申请办理，由宿主向用户确认；`juyi.tasks.watch(callback)` 监听当前事项也能恢复已接单页面，回调收到 `{status,outputs}`，其中 ready 后可取 `outputId`、`mime`。`juyi.outputs.readPreview(outputId)` 返回可预览图片 Blob，自行展示并释放 object URL；`juyi.outputs.download(outputId)` 经宿主确认保存。不可把 submit 成功当成交付完成、不收集账号令牌、不假装选择资料。保存草稿不等于上线。
+
+若回执 `wechat.selection=codeTaskHostConfirmationOnly`，选择资料在带 files 的事项工具的宿主核价确认区：用户可加自己资料的固定版本；小程序可选择微信聊天文件，返回后确认，再下单。工具脚本只提交 text，不得索取文件字节、token 或伪造资料引用；宿主把用户确认的资料随普通事项原子提交。匿名纯前端页面不提供此能力。
