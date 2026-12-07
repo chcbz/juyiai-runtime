@@ -30,7 +30,7 @@ test('task CHAT skips the private catalog; private and legacy unscoped dispatche
 test('generic installed skill and API catalog provide bounded conversation callbacks, not a skill-name branch', async () => {
   const f = fixture(); const session = await prepareConversationTools(f.options)
   assert.match(session.instructions, /some-position-skill@1.0.0/)
-  assert.deepEqual(session.binding.tools, [tool]); assert.equal(session.binding.messageId, message.messageId)
+  assert.deepEqual(session.binding.tools.map(t => t.name), [tool.name, 'read_installed_skill']); assert.equal(session.binding.messageId, message.messageId)
   assert.deepEqual(await invoke(session), { disposition: 'UPDATED' })
   assert.equal(f.calls[1].url, 'https://api.test/internal/agent/chat/requests/request1/turns/turn1/tools/domain_maintenance')
   assert.deepEqual(JSON.parse(f.calls[1].options.body), { title: '名称' })
@@ -96,7 +96,7 @@ test('archive and skill-management catalogs compose without granting shell or re
     return json({ jobId: 'job1', state: 'DRAFT', active: false, chapterCount: '2' })
   }
   const session = await prepareConversationTools(f.options)
-  assert.deepEqual(session.binding.tools, tools)
+  assert.deepEqual(session.binding.tools.map(t => t.name), [...tools.map(t => t.name), 'read_installed_skill'])
   assert.match(session.instructions, /archive-maintenance@2.0.0/)
   assert.match(session.instructions, /skill-management@1.0.0/)
   const arguments_ = { fileId: 'fixed-file', fileVersion: '1', sourceSha256: 'c'.repeat(64) }
@@ -115,10 +115,10 @@ test('instruction-only skills are loaded without adding a domain tool or skill-n
   f.options.nativeFetch = async () => json({ schemaVersion: '1', skills: [arbitrary], tools: [] })
   const session = await prepareConversationTools(f.options)
   assert.match(session.instructions, /new-writing-guide@1.0.0/)
-  assert.deepEqual(session.binding.tools, [])
+  assert.deepEqual(session.binding.tools.map(t => t.name), ['read_installed_skill'])
   await assert.rejects(invoke(session), /BINDING_CHANGED/)
   enabled = false
-  assert.throws(() => session.binding.checkActive(), /INSTALLATION_CHANGED/)
+  await assert.rejects(session.binding.callTool({ bindingId: message.dispatchId, messageId: message.messageId, tool: 'read_installed_skill', arguments: { installationId: arbitrary.skillInstallationId } }), /INSTALLATION_CHANGED/)
 })
 
 test('business tools and installed instructions are independent, never inferred from each other', async () => {
@@ -129,4 +129,17 @@ test('business tools and installed instructions are independent, never inferred 
   assert.deepEqual(session.binding.tools, [tool])
   assert.deepEqual(await invoke(session), { disposition: 'UPDATED' })
   assert.doesNotMatch(session.instructions, /Installed skill [^ \n]+@/)
+})
+
+test('pure chat reads no package; selected instruction is read locally and only after binding checks', async () => {
+  const f = fixture(); let reads = 0
+  f.options.readInstructions = row => { reads++; return row.skillKey }
+  const session = await prepareConversationTools(f.options); session.binding.checkActive()
+  assert.equal(reads, 0)
+  const read = (args, bindingId = message.dispatchId) => session.binding.callTool({ bindingId, messageId: message.messageId, tool: 'read_installed_skill', arguments: args })
+  await assert.rejects(read({ installationId: '../outside' }), /BINDING_CHANGED/)
+  await assert.rejects(read({ installationId: skill.skillInstallationId }, 'wrong'), /BINDING_CHANGED/)
+  assert.equal(reads, 0)
+  assert.deepEqual(await read({ installationId: skill.skillInstallationId }), { instructions: skill.skillKey })
+  assert.equal(reads, 1); assert.equal(f.calls.length, 1)
 })

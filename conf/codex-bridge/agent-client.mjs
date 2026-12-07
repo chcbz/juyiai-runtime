@@ -4839,7 +4839,7 @@ export const runFastChat = async (profile, message, {
       ? (typedRequest ? canonicalSha256({ base: enginePolicyHash, typedContractBinding }) : enginePolicyHash)
       : canonicalSha256({ engine: 'app-server', ...engineIdentity, accountType: readbackSummary.accountType, ...(typedRequest ? { typedContractBinding } : {}) })
     const effectiveEnginePolicyHash = canonicalSha256({ base: baseEnginePolicyHash, chatThreadConfig })
-    const effectiveToolPolicyHash = conversationToolSession ? canonicalSha256({ catalog: conversationToolSession.catalog }) : materials && !conversationState ? canonicalSha256({ profile: materialsRuntime.contractReadback, conversationKey }) : toolPolicyHash || canonicalSha256({ policy: 'read-only-constrained', network: false, approval: 'never', tools: selectedAdapter.readback?.tools || {} })
+    const effectiveToolPolicyHash = conversationToolSession ? canonicalSha256({ catalog: conversationToolSession.catalog, tools: conversationToolSession.binding.tools }) : materials && !conversationState ? canonicalSha256({ profile: materialsRuntime.contractReadback, conversationKey }) : toolPolicyHash || canonicalSha256({ policy: 'read-only-constrained', network: false, approval: 'never', tools: selectedAdapter.readback?.tools || {} })
     const effectiveInstructionSourceHash = instructionSourceHash
       ? (typedRequest ? canonicalSha256({ base: instructionSourceHash, typedContractBinding }) : instructionSourceHash)
       : canonicalSha256({ source: 'runtime-static', instructions: developerInstructions, ...(typedRequest ? { typedContractBinding } : {}) })
