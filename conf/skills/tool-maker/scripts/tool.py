@@ -20,7 +20,7 @@ def exchange(verb, payload, connection):
             raise ValueError('工具操作或输入格式无效')
         connection.request('POST', '/quick-tools/' + verb,
                            json.dumps({'payload': payload}, ensure_ascii=False, separators=(',', ':')).encode('utf-8'),
-                           {'Content-Type': 'application/json; charset=utf-8'})
+                           {'Content-Type': 'application/json'})
         response = connection.getresponse()
         if response.status != 200:
             raise ValueError('工具操作未确认（HTTP %d）' % response.status)
