@@ -163,7 +163,9 @@ for (const [kind, op] of [['TASK', 'generate'], ['PRIVATE', 'edit']]) test(`${ki
     assert.equal(options.skills[0].packageRoot, entries[0].descriptor.packageRoot)
     assert.deepEqual(options.skillConfiguration, [])
     assert.equal(options.nativeExecution.networkAccess, false)
-    return { async startOrResumeThread() { return { threadId: 'thread' } }, async runTurn({ onAccepted }) {
+    return { async startOrResumeThread() { return { threadId: 'thread' } }, async runTurn({ onAccepted, policy }) {
+      assert.equal(policy.outputSchema.type, 'object')
+      assert.ok(!policy.developerInstructions.includes('result_propose'))
       const turn = { threadId: 'thread', turnId: 'turn' }; onAccepted(turn)
       const base = { ...turn, executionId: command.executionId }
       const call = (tool, callId, args) => options.nativeExecution.callTool({ ...base, tool, callId, arguments: args })
@@ -179,8 +181,8 @@ for (const [kind, op] of [['TASK', 'generate'], ['PRIVATE', 'edit']]) test(`${ki
       if (op === 'edit') assert.deepEqual(readFileSync(resolve(inputDir, 'image1')), reference)
       const staged = await call('artifact_stage', 'stage', { path: '/outputs/resized.png', displayName: 'resized.png', mediaTypeHint: 'image/png' })
       assert.notEqual(staged.artifactRef, raw.artifactRef)
-      await call('result_propose', 'propose', { artifactRefs: [staged.artifactRef], summary: 'fixture', data: null })
-      return { ...turn, finishReason: 'completed', content: 'fixture' }
+      await assert.rejects(call('result_propose','unexpected',{}), {code:'NATIVE_TOOL_UNAVAILABLE'})
+      return { ...turn, finishReason: 'completed', content: JSON.stringify({artifactRefs:[staged.artifactRef],summary:'fixture',data:null}) }
     } }
   } }
   const result = await runNativeExecution({ command, store, entries, inputs, checkActive() {}, profileRuntime, capability:imageCapability(nativeImage) })

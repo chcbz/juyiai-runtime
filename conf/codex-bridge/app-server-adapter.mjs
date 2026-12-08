@@ -597,7 +597,7 @@ export class AppServerAdapter extends EventEmitter {
       if (!matches(event)) return
       if (kind === 'usage') usageEvidence = event
       else if (kind === 'delta') onDelta(event)
-      else if (kind === 'final') finalContent = event.content
+      else if (kind === 'final' && (!this.nativeExecution || !policy.outputSchema || event.phase !== 'commentary')) finalContent = event.content
       else if (kind === 'clarification') onClarification(event)
       else if (kind === 'tool') { try { onToolEvent(event) } catch (error) { settle(error); void this.interrupt(threadId, turn.turnId).catch(() => {}) } }
       else if (kind === 'toolCall') dispatchTool(event)
@@ -762,8 +762,8 @@ export class AppServerAdapter extends EventEmitter {
       return
     }
     if (frame.method === 'item/agentMessage/delta') { const content = params.delta || params.text || params.content; if (typeof content === 'string' && content) this.emit('delta', { threadId, turnId, content }); return }
-    if (frame.method === 'item/agentMessage') { const content = params.text || params.content || params.item?.text; if (typeof content === 'string') this.emit('final', { threadId, turnId, content }); return }
-    if (frame.method === 'item/completed') { const item = params.item || {}; if (['agentMessage', 'agent_message'].includes(item.type) && typeof item.text === 'string') this.emit('final', { threadId, turnId, content: item.text }); return }
+    if (frame.method === 'item/agentMessage') { const content = params.text || params.content || params.item?.text; if (typeof content === 'string') this.emit('final', { threadId, turnId, phase:params.phase ?? params.item?.phase, content }); return }
+    if (frame.method === 'item/completed') { const item = params.item || {}; if (['agentMessage', 'agent_message'].includes(item.type) && typeof item.text === 'string') this.emit('final', { threadId, turnId, phase:item.phase, content: item.text }); return }
     if (frame.method === 'turn/completed') {
       const turn = params.turn
       const status = turn?.status; const completedTurnId = turn?.id

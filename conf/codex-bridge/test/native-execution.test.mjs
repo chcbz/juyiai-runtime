@@ -336,3 +336,21 @@ for (const [scope, count, usageMode, direct] of [['PRIVATE',1,null,true],['TASK'
     }; await runNativeExecution(f.request)
   })
 }
+for (const kind of ['TASK','PRIVATE']) test(`structured ${kind} file selection recovers once without re-execution`, async t => {
+  const {command,store,request} = fixture(t); command.scope={kind}
+  let args, runs=0, restored='commentary'
+  request.profileRuntime.openNativeExecutionAdapter = async (_i,_k,_b,{nativeExecution}) => ({
+    startOrResumeThread:async()=>({threadId:'thread1'}),
+    async runTurn({onAccepted,policy}) {
+      runs++; assert.deepEqual(nativeExecution.tools.map(t=>t.name),['artifact_stage']); assert.equal(policy.outputSchema.properties.data.type,'null')
+      const turn={threadId:'thread1',turnId:'turn1'};onAccepted(turn)
+      writeFileSync(resolve(store.directory,'drafts/a.txt'),'artifact')
+      const file=await nativeExecution.callTool({...turn,executionId:command.executionId,callId:'stage',tool:'artifact_stage',arguments:{path:'/outputs/a.txt',displayName:'a.txt',mediaTypeHint:'text/plain'}})
+      args={artifactRefs:[file.artifactRef],summary:'done',data:null}; throw Object.assign(new Error(),{code:'TURN_ACCEPTANCE_UNKNOWN'})
+    },
+    reconcileTurn:async()=>({status:'TERMINAL',terminalStatus:'completed',turnId:'turn1',turn:{items:[{type:'agentMessage',phase:restored,text:JSON.stringify(args)}]}})
+  })
+  await assert.rejects(runNativeExecution(request),{code:'SKILL_RESULT_UNKNOWN'})
+  await assert.rejects(runNativeExecution({...request,mayStartTurn:false}),{code:'NATIVE_EXECUTION_TURN_FAILED'});assert.equal(store.loadResult(),null)
+  restored='final_answer';const result=await runNativeExecution({...request,mayStartTurn:false});assert.equal(result.result.artifacts[0].outputId,args.artifactRefs[0]);assert.equal(runs,1)
+})

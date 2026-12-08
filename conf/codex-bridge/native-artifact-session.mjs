@@ -33,12 +33,12 @@ export function nativeArtifactOutputTools(outputs) {
 }
 
 export class NativeArtifactSession {
-  constructor({ store, checkActive, validateSnapshot }) {
-    this.store = store; this.command = store.command; this.checkActive = checkActive; this.validateSnapshot = validateSnapshot
+  constructor({ store, checkActive, validateSnapshot, finalFiles = false }) {
+    this.finalFiles = finalFiles; this.store = store; this.command = store.command; this.checkActive = checkActive; this.validateSnapshot = validateSnapshot
     if (this.command.executionProtocolVersion !== 6 || typeof checkActive !== 'function' || typeof validateSnapshot !== 'function') fail('NATIVE_ARTIFACT_SESSION_INVALID')
   }
   policy() {
-    const tools = nativeArtifactOutputTools(this.command.outputs)
+    const tools = nativeArtifactOutputTools(this.command.outputs).filter(t => !this.finalFiles || t.name !== 'result_propose')
     if(this.command.usageMode!=='RESPONSE_V2')return {executionId:this.command.executionId,tools,checkActive:this.checkActive,callTool:ctx=>this.callTool(ctx)}
     // Execution/turn checks and durable DONE/selection belong to callTool. Publish only
     // after it succeeds. No arguments/results, cross-execution cache or new fsync.
@@ -84,6 +84,7 @@ export class NativeArtifactSession {
   }
   async callTool(ctx) {
     const binding = this.requireBoundTurn(ctx)
+    if (this.finalFiles && ctx.tool === 'result_propose') fail('NATIVE_TOOL_UNAVAILABLE')
     if (!nativeArtifactTools.some(tool => tool.name === ctx.tool)) fail('NATIVE_TOOL_UNAVAILABLE')
     const key = `native-call-${skillDigest({ threadId: ctx.threadId, turnId: ctx.turnId, callId: ctx.callId })}`
     const requestSha256 = skillDigest({ tool: ctx.tool, arguments: ctx.arguments })
@@ -141,7 +142,16 @@ export class NativeArtifactSession {
     // Only record a stable reason and the existing invocation digest. A rejected
     // proposal is not a result, and its arguments may contain private content.
     const reject = code => { this.store.write(key, { phase: 'FAILED', requestSha256, code }); fail(code, true) }
-    if (Object.keys(args).sort().join(',') !== 'artifactRefs,data,summary' || typeof args.summary !== 'string') reject('NATIVE_PROPOSAL_INVALID_FIELDS')
+    const artifacts = this._validateSelection(args, reject)
+    const previous = this.store.read('native-selection')
+    const proposal = { ...binding, revision: String(BigInt(previous?.revision || '0') + 1n), summary: args.summary, artifacts, data: args.data }
+    const reply = { proposalId: key, proposalSha256: skillDigest(proposal), state: 'PENDING_FINALIZATION' }
+    this.store.write(key, { phase: 'DONE', requestSha256, proposal, reply })
+    this._select(proposal)
+    return reply
+  }
+  _validateSelection(args, reject) {
+    if (!object(args) || Object.keys(args).sort().join(',') !== 'artifactRefs,data,summary' || typeof args.summary !== 'string') reject('NATIVE_PROPOSAL_INVALID_FIELDS')
     if (!Array.isArray(args.artifactRefs) || !args.artifactRefs.every(skillId) || new Set(args.artifactRefs).size !== args.artifactRefs.length) reject('NATIVE_PROPOSAL_INVALID_REFS')
     const outputs = this.command.outputs
     if (outputs.artifactsRequired && !args.artifactRefs.length) reject('NATIVE_PROPOSAL_INVALID_ARTIFACT_REQUIRED')
@@ -153,12 +163,7 @@ export class NativeArtifactSession {
       if (!artifact || artifact.outputId !== ref || !outputs.mimeTypes.includes(artifact.contentMimeType)) fail('NATIVE_PROPOSAL_ARTIFACT_UNKNOWN', true)
       this.store.verifyBlob(ref, artifact); return artifact
     })
-    const previous = this.store.read('native-selection')
-    const proposal = { ...binding, revision: String(BigInt(previous?.revision || '0') + 1n), summary: args.summary, artifacts, data: args.data }
-    const reply = { proposalId: key, proposalSha256: skillDigest(proposal), state: 'PENDING_FINALIZATION' }
-    this.store.write(key, { phase: 'DONE', requestSha256, proposal, reply })
-    this._select(proposal)
-    return reply
+    return artifacts
   }
   _select(proposal) {
     const current = this.store.read('native-selection')
@@ -169,6 +174,13 @@ export class NativeArtifactSession {
     this.checkActive()
     const binding = this.store.read('native-turn'); let proposal = this.store.read('native-selection')
     if (!binding || terminal.finishReason !== 'completed' || terminal.threadId !== binding.threadId || terminal.turnId !== binding.turnId) fail('NATIVE_TERMINAL_UNCONFIRMED')
+    if (this.finalFiles) {
+      let args
+      try { args = JSON.parse(terminal.content) } catch { fail('NATIVE_PROPOSAL_REQUIRED') }
+      const artifacts = this._validateSelection(args, () => fail('NATIVE_PROPOSAL_REQUIRED'))
+      proposal = { ...binding, revision:'1', summary:args.summary, artifacts, data:args.data }
+      this._select(proposal)
+    }
     if (!proposal && !this.command.outputs.artifactsRequired && !this.command.outputs.dataSchema) {
       proposal = { ...binding, revision: '0', summary: terminal.content || '', artifacts: [], data: null }
       this.store.write('native-selection', proposal)
