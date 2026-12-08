@@ -90,7 +90,7 @@ export async function runNativeExecution({ command, inputs, entries, store, chec
   const policy = {cwd:'/execution', model, effort, developerInstructions:firstTurnHasSelectedSkill ? nativeDeveloperInstructions.replace(defaultSkillReading, suppliedSkillReading) : nativeDeveloperInstructions}
   if (finalFiles) {
     policy.outputSchema = fileReplySchema
-    policy.developerInstructions = policy.developerInstructions.replace(legacyDelivery, finalFileDelivery).replace(inlineProposal, '')
+    policy.developerInstructions = policy.developerInstructions.replace(legacyDelivery, finalFileDelivery).replace(inlineProposal, 'Do not submit on pending, failed, ambiguous or unchecked output. If inspection or clarification is required, take the necessary additional step.')
   }
   const binding = nativeExecutionRequestBinding(command)
   // A valid lease can permit local reconciliation without permitting a new model turn.

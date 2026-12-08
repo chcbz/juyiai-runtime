@@ -447,6 +447,7 @@ export const EXECUTION_PAYLOAD_FILES = Object.freeze([
   "native-conversation-wakeup.mjs",
   "native-artifact-snapshot.mjs",
   "native-artifact-session.mjs",
+  "tool-result-preview.mjs",
   "native-output-format.mjs",
   "native-image-invocation.mjs",
   "native-installed-capability.mjs",
