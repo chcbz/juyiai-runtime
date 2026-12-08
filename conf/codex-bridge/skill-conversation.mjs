@@ -85,12 +85,24 @@ export function validateCommittedSkillResult(manifest, command, descriptor, phas
   return { manifestId: manifest.manifestId, state: 'RESULT_COMMITTED', phase, resultDigest: manifest.resultDigest }
 }
 
+// Shared by the profiles of one unified host process. Queued work remains in the
+// authenticated API inbox; never claim a lease before a slot becomes available.
+export class SkillExecutionSlots {
+  constructor(limit = 5) { this.limit = limit; this.active = new Set(); this.waiters = new Set() }
+  release(token) {
+    this.active.delete(token)
+    const waiting = [...this.waiters]; this.waiters.clear()
+    for (const wake of waiting) wake()
+  }
+}
+export const hostSkillSlots = new SkillExecutionSlots()
+
 export class SkillConversationLane extends SkillUsageDelivery {
   constructor({ registry, runners, runNative = null, onCommitted = async () => {}, onFailed = async () => {}, ...delivery }) {
     super(delivery)
     if (!registry) fail('SKILL_LANE_CONFIG_INVALID')
     this.registry = registry; this.runners = runners; this.active = false; this.onCommitted = onCommitted; this.onFailed = onFailed
-    this.runNative = runNative; this.unknownRetries = new Map()
+    this.jobs = new Map(); this.busyScopes = new Set(); this.runNative = runNative; this.unknownRetries = new Map()
   }
   async readInput(path, command, fence, input, checkLease, signal) {
     checkLease()
@@ -114,7 +126,7 @@ export class SkillConversationLane extends SkillUsageDelivery {
     return at
   }
 
-  async poll({ discover = true } = {}) {
+  async poll({ discover = true, live = null } = {}) {
     if (this.active) return { status: 'BUSY', processed: 0, deferred: 0, executionErrors: [] }
     this.active = true
     try {
@@ -143,7 +155,7 @@ export class SkillConversationLane extends SkillUsageDelivery {
         }
       }
       // Scheduling only: never an execution admission or a terminal failure.
-      for (const id of this.unknownRetries.keys()) if (!commands.has(id)) this.unknownRetries.delete(id)
+      for (const id of this.unknownRetries.keys()) if (!commands.has(id) && !this.jobs.has(id)) this.unknownRetries.delete(id)
       let deferred = 0
       let processed = 0
       const executionErrors = [...(this.pendingCommandErrors || []).map(({ executionId, error }) => ({ executionId, code: error.code })), ...inboxErrors], proof = JSON.stringify(this.headers())
@@ -153,20 +165,37 @@ export class SkillConversationLane extends SkillUsageDelivery {
         if (proof !== JSON.stringify(this.headers())) fail('SKILL_SESSION_CHANGED')
         const retry = this.unknownRetries.get(command.executionId)
         if (retry && this.now() < retry.nextAt) { deferred++; continue }
-        try {
-          await this.process(command); processed++
-          this.unknownRetries.delete(command.executionId)
-        } catch (error) {
-          const code = error?.code
-          if (typeof code !== 'string' || !/^(?:SKILL|MATERIALS|NATIVE|TYPED_INSPECTION)_[A-Z_]{1,80}$/.test(code)
-              || /^(?:SKILL_SESSION_|SKILL_STORE_|SKILL_SCOPE_|SKILL_LANE_CONFIG_|SKILL_API_ORIGIN_)/.test(code)) throw error
-          if (deferredRecoveryCodes.has(code)) {
-            const attempt = Math.min((retry?.code === code ? retry.attempt : 0) + 1, 6)
-            // 15s -> 30s -> ... -> 5min, with downward jitter; no deadline.
-            const delay = Math.floor(Math.min(300000, 15000 * 2 ** (attempt - 1)) * (0.8 + 0.2 * this.random()))
-            this.unknownRetries.set(command.executionId, { code, attempt, nextAt: code === 'SKILL_DOMAIN_AWAITING_FENCE' ? Math.max(this.now() + delay, error.expiresAt) : this.now() + delay })
-          } else this.unknownRetries.delete(command.executionId)
-          executionErrors.push({ executionId: command.executionId, code, ...(Number.isInteger(error.status) ? { httpStatus: error.status } : {}) })
+        const scopeKey = JSON.stringify([command.scope.kind, command.scope.taskId ?? command.scope.conversationId])
+        if (live && (!live.current() || this.jobs.has(command.executionId))) continue
+        if (live && (this.busyScopes.has(scopeKey) || live.slots.active.size >= live.slots.limit || this.jobs.size >= 5)) {
+          live.slots.waiters.add(live.wake); deferred++; continue
+        }
+        const execute = async () => {
+          try {
+            await this.process(command)
+            this.unknownRetries.delete(command.executionId)
+          } catch (error) {
+            const code = error?.code
+            if (typeof code !== 'string' || !/^(?:SKILL|MATERIALS|NATIVE|TYPED_INSPECTION)_[A-Z_]{1,80}$/.test(code)
+                || /^(?:SKILL_SESSION_|SKILL_STORE_|SKILL_SCOPE_|SKILL_LANE_CONFIG_|SKILL_API_ORIGIN_)/.test(code)) throw error
+            if (deferredRecoveryCodes.has(code)) {
+              const attempt = Math.min((retry?.code === code ? retry.attempt : 0) + 1, 6)
+              // 15s -> 30s -> ... -> 5min, with downward jitter; no deadline.
+              const delay = Math.floor(Math.min(300000, 15000 * 2 ** (attempt - 1)) * (0.8 + 0.2 * this.random()))
+              this.unknownRetries.set(command.executionId, { code, attempt, nextAt: code === 'SKILL_DOMAIN_AWAITING_FENCE' ? Math.max(this.now() + delay, error.expiresAt) : this.now() + delay })
+            } else this.unknownRetries.delete(command.executionId)
+            return { executionId: command.executionId, code, ...(Number.isInteger(error.status) ? { httpStatus: error.status } : {}) }
+          }
+        }
+        if (live) {
+          const token = Symbol(); live.slots.active.add(token); this.busyScopes.add(scopeKey)
+          const job = execute().then(issue => { if (issue) live.onIssue(issue) }, live.onError).finally(() => {
+            this.jobs.delete(command.executionId); this.busyScopes.delete(scopeKey); live.slots.release(token)
+            live.settled()
+          })
+          this.jobs.set(command.executionId, job); live.track?.(job); processed++
+        } else {
+          const issue = await execute(); if (issue) executionErrors.push(issue); else processed++
         }
       }
       // Command-local failures remain explicit without misreporting the entire lane as unavailable.

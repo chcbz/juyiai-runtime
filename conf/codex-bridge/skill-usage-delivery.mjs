@@ -73,6 +73,8 @@ export class SkillUsageDelivery {
     if (realpathSync(subject) !== subject || !lstatSync(subject).isDirectory()) fail('SKILL_STORE_UNSAFE')
     const pending = [], unresolved = new Set()
     for (const id of this.pendingExecutionIds ?? readdirSync(subject)) {
+      // A live producer owns its checkpoint and metering files until it settles.
+      if (this.jobs?.has(id)) { unresolved.add(id); continue }
       if (!skillId(id)) fail('SKILL_STORE_UNSAFE')
       const directory = resolve(subject, id)
       if (realpathSync(directory) !== directory || !lstatSync(directory).isDirectory()) fail('SKILL_STORE_UNSAFE')

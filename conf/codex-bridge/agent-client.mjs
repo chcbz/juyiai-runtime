@@ -47,7 +47,7 @@ import { GitWorkspaceManager, WorkspaceManagerError } from './workspace-manager.
 import { isManagementMessage } from './skill-management-wire.mjs'
 import { SkillInstallManager, WORK_RESULT_RECEIPT_TYPE, defaultSkillInstallStateRoot } from './skill-install-manager.mjs'
 import { materialProfileFromInputCarriers } from './skill-config-candidate.mjs'
-import { SkillConversationLane } from './skill-conversation.mjs'
+import { hostSkillSlots, SkillConversationLane } from './skill-conversation.mjs'
 import { comparePreparedInstructionConfiguration, measureInstalledInstructionConfiguration, measureInstalledScopeConfiguration, compareProspectiveTaskConfiguration, nativeExecutionRequestBinding, runNativeExecution } from './native-execution.mjs'
 import { installedCostProfiles } from './cost-profile-report.mjs'
 import { initializeNativeToolchain } from './native-document-toolchain.mjs'
@@ -5417,6 +5417,7 @@ export const runManagedCommand = async ({
 // Recovery reads current native pending records independently.
 export const stopNativeConversationPoller = state => {
   if (!state) return
+  hostSkillSlots.waiters.delete(state.conversationNativeWakeup?.slotWake)
   state.conversationNativeWakeup?.stop()
   state.conversationNativeWakeup = null
   clearInterval(state.conversationNativePollTimer)
@@ -5461,7 +5462,10 @@ export const startNativeConversationPoller = (profile, state) => {
       try {
         // Independent delivery starts alongside discovery; it cannot block admission or model execution.
         const usage = state.chatUsageDelivery?.deliver() ?? Promise.resolve([])
-        const polling = lane?.poll(options) ?? Promise.resolve({ status: 'IDLE' })
+        const polling = lane?.poll({ ...options, live: { slots: hostSkillSlots, wake: loop.slotWake, current: loop.current,
+          track: job => { const jobs = state.nativeSkillJobs ??= new Set(); jobs.add(job); job.then(() => jobs.delete(job), () => jobs.delete(job)) },
+          settled: () => state.conversationNativeWakeup?.arm(Date.now() + 3000),
+          onIssue: issue => loop.onReport({ status: 'PARTIAL', processed: 0, deferred: 0, executionErrors: [issue] }), onError: error => loop.onError(error) } }) ?? Promise.resolve({ status: 'IDLE' })
         state.conversationNativePollPromise = Promise.allSettled([polling, usage])
         const [execution, evidence] = await state.conversationNativePollPromise
         if (execution.status === 'rejected') throw execution.reason
@@ -5487,6 +5491,7 @@ export const startNativeConversationPoller = (profile, state) => {
       console.warn(`native conversation poll unavailable | profile=${profile.profileId} | code=${code} | processed=${processed} | diagnostic=${JSON.stringify(nativePollDiagnostic(error))}`)
     }
   })
+  loop.slotWake = () => loop.wake()
   state.conversationNativeWakeup = loop
   void loop.start()
 }
@@ -6306,6 +6311,7 @@ const disposeProfileStateOnce = async (state, reason) => {
   if (profile.runtimeIdentity) {
     // Keep host/Agent writer locks until every owned native operation actually ends.
     await Promise.allSettled([state.conversationNativePollPromise].filter(Boolean))
+    await Promise.allSettled(state.nativeSkillJobs ?? [])
     await state.processor.runtimeAckTail; await state.processor.waitForIdle()
   }
   if (getProfileState(profile) === state) profileStates.delete(profileStateKey(profile))

@@ -880,3 +880,28 @@ test('legacy intent: only correlated absence under a newer fence settles; never 
   version='2';code='NOT_FOUND';await partial(new SkillConversationLane(options).poll(),'SKILL_DOMAIN_COMMIT_UNCONFIRMED');assert.deepEqual(store.read(key),marker)
   code='DOMAIN_RECEIPT_NOT_FOUND';assert.equal((await new SkillConversationLane(options).poll()).processed,1);assert.equal(commits,0);assert.deepEqual(store.read(key),{settled:true,outcome:'NOT_COMMITTED',observedVersion:'2'})
 })
+
+test('live skill slots: staggered arrivals share five slots across agents, serialize one task and refill on any completion', async t => {
+  const { SkillExecutionSlots } = await import('../skill-conversation.mjs')
+  const slots = new SkillExecutionSlots(), gates = new Map(), started = [], errors = []
+  const setup = prefix => {
+    const { lane, c } = fixture(t), queued = []
+    let wakes = 0
+    lane.request = async () => ({ items: queued.map(wireCommand) })
+    lane.process = async ({ executionId: id }) => {
+      started.push(id); await new Promise(resolve => gates.set(id, resolve))
+      queued.splice(queued.findIndex(c => c.executionId === id), 1)
+    }
+    const live = { slots, current: () => true, wake: () => wakes++, settled() {}, onError: e => errors.push(e), onIssue: e => errors.push(e) }
+    return { push: (i, task = i) => queued.push({ ...c, executionId: prefix+i, scope: { ...c.scope, taskId: prefix+task } }), poll: () => lane.poll({ live }), wakes: () => wakes, lane }
+  }
+  const a = setup('A'), b = setup('B'); const finish = async (agent, id) => { const job = agent.lane.jobs.get(id); gates.get(id)(); await job }
+  a.push(1); await a.poll(); a.push(7,1)
+  for (let i=2;i<=6;i++) { a.push(i); await a.poll() }
+  b.push(1); await b.poll(); await a.poll()
+  assert.deepEqual(started, ['A1','A2','A3','A4','A5']); assert.equal(slots.active.size, 5)
+  await finish(a,'A4'); assert.ok(b.wakes()); await b.poll(); assert.equal(started.at(-1),'B1'); await a.poll(); assert.equal(started.length,6)
+  await finish(b,'B1'); await a.poll(); assert.equal(started.at(-1),'A6'); await finish(a,'A1'); await a.poll(); assert.equal(started.at(-1),'A7')
+  for (const id of [...a.lane.jobs.keys()]) await finish(a,id)
+  assert.equal(slots.active.size,0); assert.deepEqual(errors,[])
+})
