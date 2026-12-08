@@ -1,5 +1,6 @@
 /** Execution-bound draft snapshots/proposals. Not an API completion authority.
  * Only the native owner supplies this object to the engine's dynamic tool catalog. */
+import { attachStagedPreview } from './tool-result-preview.mjs'
 import { existsSync, renameSync, unlinkSync, openSync, closeSync, fsyncSync, constants } from 'node:fs'
 import { resolve, basename } from 'node:path'
 import { snapshotNativeArtifact } from './native-artifact-snapshot.mjs'
@@ -77,7 +78,9 @@ export class NativeArtifactSession {
     if (this.store.read('native-selection') || this.store.read('native-terminal')) fail('NATIVE_RESULT_ALREADY_FROZEN')
     this.store.write(`artifact-${outputId}`, artifact)
     const path = this.store.exposeToolFile(outputId, bytes)
-    return { artifactRef: outputId, ...artifact, path, state: 'SNAPSHOTTED' }
+    const receipt = await attachStagedPreview({ artifactRef: outputId, ...artifact, path, state: 'SNAPSHOTTED' }, bytes)
+    this.requireBoundTurn(ctx)
+    return receipt
   }
   async callTool(ctx) {
     const binding = this.requireBoundTurn(ctx)

@@ -1,3 +1,4 @@
+import { toolResultContent } from './tool-result-preview.mjs'
 import { assertFileAuthConfig } from './model-auth.mjs'
 import { usageEvidenceFromNotification } from './app-server-usage.mjs'
 import { waitForSandboxStartup } from './sandbox-startup.mjs'
@@ -629,7 +630,7 @@ export class AppServerAdapter extends EventEmitter {
             const identity = this.nativeExecution ? { executionId: this.nativeExecution.executionId }
               : { bindingId: this.conversationTools.bindingId, messageId: this.conversationTools.messageId }
             const result = await this.toolBinding.callTool({ ...identity, threadId, turnId: turn.turnId, callId, tool, arguments: args })
-            return { success: true, contentItems: [{ type: 'inputText', text: JSON.stringify(result) }] }
+            return { success: true, contentItems: toolResultContent(result) }
           } catch (error) {
             if (error.recoverableToolError === true && typeof error.code === 'string') return { success: false, contentItems: [{ type: 'inputText', text: error.code }] }
             throw error

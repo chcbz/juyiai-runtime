@@ -1,3 +1,4 @@
+import { toolResultContent } from '../tool-result-preview.mjs'
 import { bindInstalledCapability } from '../native-installed-capability.mjs'
 import { imageCapability } from '../native-image-adapter.mjs'
 import test from 'node:test'
@@ -128,6 +129,9 @@ for (const kind of ['TASK', 'PRIVATE']) for (const op of ['generate', 'edit']) t
       assert.equal(options.nativeExecution.localArtifactCall('paid'),tool)
       assert.equal(store.loadResult(), null)
       assert.equal(artifact.sha256, skillHash(png))
+      const content=toolResultContent(artifact)
+      assert.equal(content.length,2); assert.equal(content[1].type,'inputImage'); assert.match(content[1].imageUrl,/^data:image\/webp;base64,/)
+      assert.deepEqual(toolResultContent({...artifact}), [content[0]])
       await assert.rejects(callTool({ ...ctx, callId: 'second' }), { code: 'NATIVE_IMAGE_ALREADY_STARTED' })
       await callTool({ ...ctx, callId: 'propose', tool: 'result_propose', arguments: { artifactRefs: [artifact.artifactRef], summary: 'fixture', data: null } })
       return { ...turn, finishReason: 'completed', content: 'fixture' }

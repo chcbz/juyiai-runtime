@@ -99,3 +99,15 @@ export function resizeImageOutput(bytes, size) {
       { code: 'SKILL_IMAGE_OUTPUT_RESIZE_FAILED', cause })
   }
 }
+
+// Presentation only: never replace the original or its artifact digest.
+export function stagedImagePreview(bytes) {
+  assertStaticPng(bytes)
+  return ImageMagick.read(bytes, MagickFormat.Png, image => {
+    image.autoOrient()
+    const scale = Math.min(1, 768 / Math.max(image.width, image.height))
+    if (scale < 1) image.resize(Math.max(1, Math.round(image.width*scale)), Math.max(1, Math.round(image.height*scale)))
+    image.strip(); image.quality = 80
+    return image.write(MagickFormat.WebP, data => Buffer.from(data))
+  })
+}
