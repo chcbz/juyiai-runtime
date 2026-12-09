@@ -46,7 +46,7 @@ export function prepareNativeImageInvocation({ store, checkActive, inputRefs = [
       terminalAttempted = true
       record('TERMINAL', evidence)
     }
-    const call = prepareNativeImageCall({ operation, model, subjectHome, chatProvider, configReadback, fetchFn, inputs,
+    const call = prepareNativeImageCall({ observeBlockingCall: store.observeBlockingCall, operation, model, subjectHome, chatProvider, configReadback, fetchFn, inputs,
       reserveOnce() {
         checkActive()
         // One image effect per execution, not per model call ID or output filename.

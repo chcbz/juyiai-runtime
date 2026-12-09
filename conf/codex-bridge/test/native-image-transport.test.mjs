@@ -83,3 +83,19 @@ test('cancellation before dispatch does not contact the provider', async t => {
   await assert.rejects(prepareNativeImageCall(args)({ prompt: 'draw', signal: controller.signal }), { code: 'NATIVE_IMAGE_CANCELLED' })
   assert.deepEqual(events, [])
 })
+
+test('external wait brackets only a reserved provider call; display transport never blocks the result', async t => {
+  const waits = []
+  const { args } = fixture(t, { observeBlockingCall(waiting) {
+    waits.push(waiting)
+    if (waiting) return new Promise(() => {})
+    throw new Error('viewer disconnected')
+  } })
+  await prepareNativeImageCall(args)({ prompt: 'draw' })
+  assert.deepEqual(waits, [true, false])
+  waits.length = 0
+  await assert.rejects(prepareNativeImageCall({ ...args, reserveOnce: async () => false })({prompt:'draw'}))
+  assert.deepEqual(waits, [])
+  await assert.rejects(prepareNativeImageCall({ ...args, fetchFn: async () => { throw Error('unavailable') } })({prompt:'draw'}))
+  assert.deepEqual(waits, [true, false])
+})

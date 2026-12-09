@@ -232,6 +232,15 @@ export class SkillConversationLane extends SkillUsageDelivery {
       } catch (error) { renewalError = error; executionAbort.abort(error) }
     }
     const common = () => ({ executionId: command.executionId, snapshotSha256: command.snapshotDigest, fence })
+    // Optional presentation only. No await on the skill path, no dispatch/replay authority.
+    // This run synchronously sequences observations before starting either async POST.
+    let activitySeq = 0
+    store.observeBlockingCall = command.scope.kind !== 'TASK' ? null : (waiting => {
+      if (!running || !fence || executionAbort.signal.aborted) return
+      const sequence = String(++activitySeq)
+      void this.request(`${path}/activity`, 'POST', { snapshotSha256: command.snapshotDigest, fence,
+        sequence, waiting }, [200], { requestId: randomUUID(), signal: AbortSignal.any([executionAbort.signal, AbortSignal.timeout(4500)]) }).catch(() => {})
+    })
     let resume = null
     const outstanding = new Map()
     const bindInstallation = async installationId => {

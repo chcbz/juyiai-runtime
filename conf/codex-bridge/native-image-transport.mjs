@@ -46,7 +46,7 @@ export function nativeImagesEndpoint(operation, chatProvider, configReadback) {
  * or URLs from the model. reserveOnce must atomically reserve the authorized
  * invocation and return true only for its first dispatch, including after restart. */
 export function prepareNativeImageCall({ operation, model, subjectHome, chatProvider, configReadback,
-  inputs = [], fetchFn, reserveOnce, observeResponse }) {
+  inputs = [], fetchFn, reserveOnce, observeResponse, observeBlockingCall }) {
   if (typeof model !== 'string' || !model.trim() || model.length > 128
       || ![fetchFn, reserveOnce, observeResponse].every(fn => typeof fn === 'function')) fail('NATIVE_IMAGE_CONFIG_INVALID')
   const href = nativeImagesEndpoint(operation, chatProvider, configReadback)
@@ -69,6 +69,9 @@ export function prepareNativeImageCall({ operation, model, subjectHome, chatProv
     dispatching = true
     if (await reserveOnce() !== true) fail('NATIVE_IMAGE_ALREADY_STARTED')
     if (signal?.aborted) fail('NATIVE_IMAGE_CANCELLED')
+    const notify = waiting => { try { Promise.resolve(observeBlockingCall?.(waiting)).catch(() => {}) } catch {} }
+    notify(true)
+    try {
     let response
     try {
       response = await fetchFn(href, {
@@ -78,7 +81,7 @@ export function prepareNativeImageCall({ operation, model, subjectHome, chatProv
       })
     } catch { fail('NATIVE_IMAGE_OUTCOME_UNKNOWN') }
     const endpoint = new URL(href)
-    return responsePng({ status: response.status, redirected: response.redirected, url: response.url, headers: response.headers,
+    return await responsePng({ status: response.status, redirected: response.redirected, url: response.url, headers: response.headers,
       json: async () => {
         const payload = await readBoundedJson(response)
         await observeResponse({ providerRequestId: response.headers?.get('x-request-id') ?? null,
@@ -88,5 +91,6 @@ export function prepareNativeImageCall({ operation, model, subjectHome, chatProv
     }, endpoint).finally(async () => {
       if (response.body && !response.bodyUsed) await response.body.cancel().catch(() => {})
     })
+    } finally { notify(false) }
   }
 }
