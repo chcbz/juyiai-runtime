@@ -68,6 +68,13 @@ const fixture = (t, displayName) => {
     loseCommit: () => { loseCommit = true }, loseStage: () => { loseStage = true }, emptyInbox: () => { inboxEmpty = true }, corruptDigest: () => { corruptDigest = true },
     serverManifest: () => serverManifest }
 }
+test('task activity is a scoped display-only POST route', () => {
+  const endpoint=new URL('https://example.test/internal/agent/executions/e/runs/r/activity')
+  assert.equal(skillConversationHttpScope(endpoint,{method:'POST'}),true)
+  for(const method of ['GET','PUT','DELETE'])assert.equal(skillConversationHttpScope(endpoint,{method}),false)
+  for(const suffix of ['?x=1','/extra','#x'])assert.equal(skillConversationHttpScope(new URL(endpoint+suffix),{method:'POST'}),false)
+})
+
 test('protocol6 empty-skill transport commits data without legacy effects or output-commit', async t => {
   const f = fixture(t); assert.deepEqual(await f.lane.poll(), { status: 'PROGRESSED', processed: 1, deferred: 0, executionErrors: [] }); assert.equal(f.modelCalls(), 1)
   assert.ok(f.calls.some(path => path.includes('/result-commits/'))); assert.ok(!f.calls.some(path => /consent|provider-start|output-commits/.test(path)))
