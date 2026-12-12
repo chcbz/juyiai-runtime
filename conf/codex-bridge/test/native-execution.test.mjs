@@ -239,18 +239,29 @@ test('recovered evidence preserves source data and does not overwrite an earlier
   assert.equal(f.runs(), 1)
 })
 
-for(const [chosen,domainApi] of [['id-a',true],['id-b',true],['id-b',false],[null,false]])test(`model selection ${chosen} domain=${domainApi}: only chosen installation sees a domain socket`,async t=>{
+for(const [chosen,domainApi,followup] of [['id-a',true],['id-b',true],['id-b',false],[null,false],['id-a',true,'bluebird'],[null,false,'算了，讲个故事']])test(`model selection ${chosen} domain=${domainApi} followup=${followup ?? 'none'}: only chosen installation sees a domain socket`,async t=>{
   const f=fixture(t); f.command.toolPolicyRef='NATIVE_DOMAIN_API_V1'
-  f.command.parameters={authorizedContext:{currentUserMessage:{content:'upgrade the selected product'},recentMessages:[{content:'obsolete capability refusal'}]}}
+  const previousRequest = '把青鸟的模型改成 fixture-model-v2'
+  const currentRequest = followup ?? 'upgrade the selected product'
+  if (followup) f.command.scope={kind:'PRIVATE'}
+  f.command.parameters={authorizedContext:{currentUserMessage:{content:currentRequest},recentMessages:[
+    {role:'USER',content:previousRequest}, {role:'ASSISTANT',content:'obsolete capability refusal'},
+    {role:'USER',contentTruncated:true}
+  ]}}
   const entries=['a','b'].map(key=>{const packageRoot=resolve(f.store.directory,'pkg-'+key);mkdirSync(packageRoot);writeFileSync(resolve(packageRoot,'SKILL.md'),`---\nname: ${key}\ndescription: capability ${key}\n---\nprivate package body`);return {descriptor:{skillInstallationId:'id-'+key,skillKey:key,packageRoot,packageTreeDigest:'a'.repeat(64)}}})
   const profile=f.request.profileRuntime, open=profile.openNativeExecutionAdapter;let selected=false,plannerCalls=0
   profile.releaseAdapter=async()=>{}
   profile.openNativeExecutionAdapter=async(input,id,b,options)=>{
     if(id.endsWith(':select')){
       assert.deepEqual(options.skills,[]);assert.deepEqual(options.nativeExecution.tools,[]);assert.equal(options.nativeExecution.businessSocket,undefined);assert.equal(options.nativeExecution.networkAccess,false);assert.equal(input,resolve(f.store.directory,'installation-choice/inputs'))
-      return {startOrResumeThread:async()=>({threadId:'choice'}),runTurn:async opts=>{plannerCalls++;assert.equal(JSON.parse(opts.input[0].text).currentRequest,'upgrade the selected product');assert.doesNotMatch(opts.input[0].text,/private package body|obsolete capability refusal/);return {content:JSON.stringify({installationId:chosen}),usageEvidence:{status:'UNVERIFIED'}}}}
+      return {startOrResumeThread:async()=>({threadId:'choice'}),runTurn:async opts=>{plannerCalls++;const input=JSON.parse(opts.input[0].text);assert.equal(input.currentRequest,currentRequest);assert.deepEqual(input.recentUserMessages,followup?[previousRequest]:undefined);assert.match(opts.policy.developerInstructions,/never to revive a prior action/);assert.doesNotMatch(opts.input[0].text,/private package body|obsolete capability refusal/);return {content:JSON.stringify({installationId:chosen}),usageEvidence:{status:'UNVERIFIED'}}}}
     }
     assert.equal(selected,true);assert.deepEqual(options.skills.map(s=>s.skillKey),chosen?[chosen.slice(3)]:[]);assert.equal(Boolean(options.nativeExecution.businessSocket),domainApi);return open(input,id,b,options)
+  }
+  const run=f.adapter.runTurn
+  f.adapter.runTurn=opts=>{
+    assert.deepEqual(opts.input.filter(item=>item.type==='skill'),chosen?[{type:'skill',name:chosen.slice(3),path:`/state/codex-home/skills/${chosen.slice(3)}/SKILL.md`}]:[])
+    return run(opts)
   }
   await runNativeExecution({...f.request,entries,bindInstallation:async id=>{assert.equal(id,chosen);selected=true;return domainApi},exchangeBusiness:async()=>{throw Error('not used')}})
   assert.equal(plannerCalls,1);assert.equal(f.store.read('planned-installation').installationId,chosen)

@@ -86,12 +86,6 @@ export async function runNativeExecution({ command, inputs, entries, store, chec
   const finalFiles = existing ? existing.finalFiles === true : command.usageMode !== 'RESPONSE_V2' && ['TASK','PRIVATE'].includes(command.scope?.kind) && command.outputs.artifactsRequired === true && command.outputs.dataSchema === null
   const session = new NativeArtifactSession({ store, checkActive, finalFiles, validateSnapshot: validateNativeOutputSnapshot })
   const requestKey = `native:${command.executionId}:${command.snapshotDigest}`
-  const firstTurnHasSelectedSkill = command.usageMode !== 'RESPONSE_V2' && entries.length === 1 && !store.read('native-thread')
-  const policy = {cwd:'/execution', model, effort, developerInstructions:firstTurnHasSelectedSkill ? nativeDeveloperInstructions.replace(defaultSkillReading, suppliedSkillReading) : nativeDeveloperInstructions}
-  if (finalFiles) {
-    policy.outputSchema = fileReplySchema
-    policy.developerInstructions = policy.developerInstructions.replace(legacyDelivery, finalFileDelivery).replace(inlineProposal, 'Do not submit on pending, failed, ambiguous or unchecked output. If inspection or clarification is required, take the necessary additional step.')
-  }
   const binding = nativeExecutionRequestBinding(command)
   // A valid lease can permit local reconciliation without permitting a new model turn.
   if ((!mayStartTurn && !attempted) || (attempted && (!existing || attempted.threadId!==existing.threadId || attempted.clientUserMessageId!==command.messageId))) fail('SKILL_RESULT_UNKNOWN')
@@ -99,6 +93,12 @@ export async function runNativeExecution({ command, inputs, entries, store, chec
   const choose=command.toolPolicyRef === NATIVE_DOMAIN_API_POLICY && entries.length>1
   let domainSocket=command.toolPolicyRef===NATIVE_DOMAIN_API_POLICY
   if(choose){const choice=await selectInstallation({command,entries,store,checkActive,signal,profileRuntime,binding,model,effort,bindInstallation});entries=choice.entries;domainSocket=choice.domainApi}
+  const firstTurnHasSelectedSkill = command.usageMode !== 'RESPONSE_V2' && entries.length === 1 && !existing
+  const policy = {cwd:'/execution', model, effort, developerInstructions:firstTurnHasSelectedSkill ? nativeDeveloperInstructions.replace(defaultSkillReading, suppliedSkillReading) : nativeDeveloperInstructions}
+  if (finalFiles) {
+    policy.outputSchema = fileReplySchema
+    policy.developerInstructions = policy.developerInstructions.replace(legacyDelivery, finalFileDelivery).replace(inlineProposal, 'Do not submit on pending, failed, ambiguous or unchecked output. If inspection or clarification is required, take the necessary additional step.')
+  }
   // Bind cancellation before opening the profile: network/bootstrap setup may
   // still be in flight when the lease is revoked. The profile owns cancellation
   // of pending startup as well as an already-running engine.
