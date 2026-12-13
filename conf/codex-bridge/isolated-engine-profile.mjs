@@ -203,7 +203,7 @@ const sealCredential = (engineState, processPid) => {
   if (existsSync(engineState.authPath) || existsSync(`/proc/${processPid}/root${engineState.sandboxStatePath || '/state'}/codex-home/auth.json`)) fail('TYPED_INSPECTION_AUTH_VISIBLE_AFTER_INITIALIZE')
   return Object.freeze({ bootstrapCredentialRemoved: true, modelPhaseCredentialPathAbsent: true })
 }
-const bwrapIdentity = path => {
+export const bwrapIdentity = path => {
   const absolute = realpathSync(path); const lexical = lstatSync(absolute, { bigint: true }); const uid = typeof process.getuid === 'function' ? BigInt(process.getuid()) : null
   if (!lexical.isFile() || lexical.isSymbolicLink() || (uid !== null && lexical.uid !== 0n && lexical.uid !== uid) || (lexical.mode & 0o022n) !== 0n) fail('TYPED_INSPECTION_BWRAP_UNTRUSTED')
   let cursor = dirname(absolute)
@@ -212,7 +212,7 @@ const bwrapIdentity = path => {
   if (version.status !== 0 || !/^bubblewrap [0-9]+\.[0-9]+\.[0-9]+\s*$/.test(version.stdout || '')) fail('TYPED_INSPECTION_BWRAP_UNTRUSTED')
   return Object.freeze({ path: absolute, version: String(version.stdout).trim(), sha256: `sha256:${sha256(readFileSync(absolute))}`, dev: String(lexical.dev), ino: String(lexical.ino), size: String(lexical.size) })
 }
-const verifyBwrapIdentity = identity => {
+export const verifyBwrapIdentity = identity => {
   const lexical = lstatSync(identity.path, { bigint: true })
   if (!lexical.isFile() || lexical.isSymbolicLink() || String(lexical.dev) !== identity.dev || String(lexical.ino) !== identity.ino || String(lexical.size) !== identity.size || `sha256:${sha256(readFileSync(identity.path))}` !== identity.sha256) fail('TYPED_INSPECTION_BWRAP_IDENTITY_DRIFT')
 }

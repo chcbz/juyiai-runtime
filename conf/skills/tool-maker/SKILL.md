@@ -2,7 +2,7 @@
 name: tool-maker
 description: 在密议中创建、预览、修改、发布或下架用户自己的聚义工具。默认只保存草稿；区分仅凭码和首页可见，不处理付款。
 metadata:
-  version: "1.4.0"
+  version: "1.5.0"
 ---
 # 工具制作
 
@@ -23,6 +23,7 @@ metadata:
 
 - `localPublishable` 是可免登录运行的操作。`task.mode=draftOnly` 表示能保存事项模板，但不能发布执行、收款或承诺已可使用。必须说明原因，不要退化为静态假按钮，也不要改发工作台链接。
 - 事项草稿用 `operation:task`；除标题、说明、operation 外完整提供 `agentId`（用户选定的真实承办者）、`skillKey`、`inputLabel`（单个文本输入）、`delivery`（一次交付的验收标准）、`output`（按契约）、`priceWen`（作者指定的非负整数总价，单位文）。不猜测 Agent ID、技能或价格，不额外估算模型费。编辑也提交完整文档；修改草稿不改变旧发布版。
+- 以 lookup 的 execution 能力为准。纯页面 operation:code 可显式 execution:{"mode":"frontend"}；普通事项默认 agent。仅当契约支持 program 且处理是确定性、离线、单文件输出时，使用 operation:task 和 execution:{"mode":"program","language":"python","entry":"main.py","source":"完整程序源码"}，或 node / main.mjs。源码 UTF-8 最多 32768 字节。标准输入为 UTF-8 JSON {text,files:[{path,contentMimeType}]}，按清单顺序只读文件；标准输出仅写一个与 outputMimeType 匹配的文件原始字节，最大 8 MiB，不写日志或 Base64。使用内存处理，不联网、不安装依赖，不取凭据。保留承办人、技能、价格和三文件页面；页面仍用 tasks.submit。需模型、其他技能或定时操作时用 agent。
 - 在微信中，「获得成果」是经宿主读取本人有权访问的固定版本文件，再走原生下载/分享，不等于保存相册。超过宿主单文件上限要说明限制。原生返回可能重建网页，只能按当前身份恢复原工具、原事项并读取状态，不得重新提交。分享只分享工具码，不含事项、材料、输入内容或凭据。
 - 微信选聊天文件和选择已有个人资料是不同动作。只允许声明运行平台为该工具开放的动作，不因工作台支持就宣称工具页也支持。若返回 false，告知用户并建议本版仅收文本，不静默丢弃参考资料。
 

@@ -49,6 +49,8 @@ import { isManagementMessage } from './skill-management-wire.mjs'
 import { SkillInstallManager, WORK_RESULT_RECEIPT_TYPE, defaultSkillInstallStateRoot } from './skill-install-manager.mjs'
 import { materialProfileFromInputCarriers } from './skill-config-candidate.mjs'
 import { hostSkillSlots, SkillConversationLane } from './skill-conversation.mjs'
+import { runProgram } from "./program-executor.mjs"
+import { NATIVE_PROGRAM_POLICY } from "./skill-executor.mjs"
 import { comparePreparedInstructionConfiguration, measureInstalledInstructionConfiguration, measureInstalledScopeConfiguration, compareProspectiveTaskConfiguration, nativeExecutionRequestBinding, runNativeExecution } from './native-execution.mjs'
 import { installedCostProfiles } from './cost-profile-report.mjs'
 import { initializeNativeToolchain } from './native-document-toolchain.mjs'
@@ -4296,6 +4298,7 @@ export const bindMeasuredSkillSession = (state, binding) => {
           // Pin the baseline shell/file tools and the actual runtime Node, not all host programs.
           // The profile rechecks this manifest before mounting each execution.
           await initializeNativeToolchain(profileRuntime)
+          if (request.command.toolPolicyRef === NATIVE_PROGRAM_POLICY) return runProgram(request, profileRuntime)
           const chatProvider = runtimeFileAuthProvider(state.profile)
           let config
           const subjectConfig = () => {
