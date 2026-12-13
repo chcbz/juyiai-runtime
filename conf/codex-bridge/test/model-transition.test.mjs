@@ -66,3 +66,20 @@ test('a disconnect before preparation starts cannot launch a new probe; closed c
   read('a','1'); await m.close(); assert.equal(calls,0)
   read('a','1'); await m.running; await m.close(); assert.equal(closed,1)
 })
+
+test('passive chat recovery evidence does not block a switch; queued work and delayed retries do', () => {
+  const processor = { isBusy:()=>false, activeChats:new Map(), chatRecoveryRetries:new Map(),
+    chatInbox:{count:kind => kind === 'recovery' ? 3 : 0} }
+  const state = { processor }
+  assert.equal(modelIdle(state),true)
+  processor.activeChats.set('queued',{})
+  assert.equal(modelIdle(state),false)
+  processor.chatRecoveryRetries.set('retry',{timer:{}})
+  processor.activeChats.clear()
+  assert.equal(modelIdle(state),false)
+  processor.chatRecoveryRetries.clear()
+  assert.equal(modelIdle(state),true)
+  assert.equal(processor.chatInbox.count('recovery'),3)
+  processor.inbox={count:kind => kind === 'recovery' ? 1 : 0}
+  assert.equal(modelIdle(state),false)
+})

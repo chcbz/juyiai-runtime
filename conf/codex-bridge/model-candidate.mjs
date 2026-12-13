@@ -85,7 +85,10 @@ async function challenge(runtime, config, receipts) {
 }
 
 export function modelIdle(state) {
-  if (!state || state.modelRetirementFailed || state.processor.activeChats?.size || state.appServerPromise || state.processor.chatInbox?.count('recovery') || state.processor.inbox?.count('recovery') || state.disposed || state.profileClosing || state.processor.paused || state.processor.isBusy()
+  // Recovery records are durable evidence, not a queue of running turns. The
+  // scheduler puts queued/running recovery in activeChats before enqueue and
+  // retains backoff timers in chatRecoveryRetries. Never clear or replay records here.
+  if (!state || state.modelRetirementFailed || state.processor.activeChats?.size || state.appServerPromise || state.processor.chatRecoveryRetries?.size || state.processor.inbox?.count('recovery') || state.disposed || state.profileClosing || state.processor.paused || state.processor.isBusy()
       || state.processor.drainPromise || state.conversationNativePollInFlight || state.nativeSkillJobs?.size
       || state.conversationToolAdapters?.size || state.appServerStartingAdapter || state.retainedChatAdapters?.size) return false
   return ['nativeExecution','textDiscussion','typedInspection'].every(name => {
