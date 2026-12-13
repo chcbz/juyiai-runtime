@@ -11,7 +11,14 @@ export class ModelTransition {
     this.dispose(previous?.candidate)
   }
   dispose(candidate) {
-    if (candidate) void Promise.resolve().then(() => candidate.dispose()).catch(() => this.report('DISPOSE_FAILED'))
+    if (!candidate) return
+    this.cleanup = Promise.all([this.cleanup, Promise.resolve().then(() => candidate.dispose())]).then(() => undefined)
+    this.cleanup.catch(() => this.report('DISPOSE_FAILED'))
+  }
+  async close() {
+    this.reset()
+    await this.running
+    await this.cleanup
   }
   sent(id) { this.pending = { id, prepared: this.target?.candidate } }
   receive(id, raw) {
@@ -26,7 +33,9 @@ export class ModelTransition {
     const previous = this.target
     if (previous && BigInt(revision) < BigInt(previous.revision)) return
     if (previous?.revision === revision) {
-      if (previous.model !== model || !prepared || previous.candidate !== prepared || !this.idle()) return
+      if (previous.model !== model) return
+      if (previous.status === 'VALIDATING' && !this.running) this.start()
+      if (!prepared || previous.candidate !== prepared || !this.idle()) return
       // Synchronous idle check and swap: no await, no new dispatch can enter between them.
       previous.candidate = null
       try { prepared.activate() } catch {
@@ -43,7 +52,10 @@ export class ModelTransition {
   start() {
     if (this.running || !this.target || !this.current()) return
     const target = this.target
-    this.running = Promise.resolve().then(() => this.prepare(target.model, target.revision)).then(candidate => {
+    this.running = Promise.resolve().then(async () => {
+      if (target === this.target && this.current()) return this.prepare(target.model, target.revision)
+    }).then(candidate => {
+      if (!candidate) return
       if (target !== this.target || !this.current()) { this.dispose(candidate); return }
       target.candidate = candidate
       target.status = 'PREPARED'

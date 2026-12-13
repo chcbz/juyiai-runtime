@@ -12,7 +12,7 @@ export const hostingError = code => Object.assign(new Error(code), { code });
 export const exactHostingId = value => typeof value === 'string' && value.length > 0 && value.trim() === value && !/[\x00-\x1f\x7f]/u.test(value);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const fields = (value, allowed) => object(value) && Object.keys(value).length === allowed.length && allowed.every(key => Object.hasOwn(value, key));
-export const MANAGED_PROFILE_FIELDS = Object.freeze(['codexBin', 'codexModel', 'codexSandbox', 'codexApproval', 'codexSessionMode',
+export const MANAGED_PROFILE_FIELDS = Object.freeze(['codexBin', 'codexModel', 'modelSync', 'codexSandbox', 'codexApproval', 'codexSessionMode',
   'nativeImage', 'chatEngine', 'chatModel', 'chatReasoningEffort', 'chatSandbox', 'chatToolPolicy',
   'appServerSchemaContractId', 'workspacePolicyId', 'workspaceRole',
   'workspaceNoTaskPolicy', 'workspaceNonCodingCommandTypes', 'executionReportCommandTypes', 'nativeConversationHttpPollEnabled',
@@ -61,6 +61,9 @@ export function validateHostingConfig(value) {
   if (!object(profile) || Object.keys(profile).some(key => !MANAGED_PROFILE_FIELDS.includes(key) && !RETIRED_CHAT_SWITCHES.includes(key))
       || !exactHostingId(profile.codexBin) || !isAbsolute(profile.codexBin)
       || typeof codexConfig !== 'string' || !codexConfig.trim() || codexConfig.includes('\0')) throw hostingError('HOSTING_TEMPLATE_INVALID');
+  // Managed templates have no carrier fixtures. Only the local operator can opt in.
+  if (Object.hasOwn(profile,'modelSync') && (!fields(profile.modelSync,['enabled']) || typeof profile.modelSync.enabled !== 'boolean'))
+    throw hostingError('HOSTING_TEMPLATE_INVALID');
   try { validateNativeImageSettings(profile.nativeImage); } catch { throw hostingError('HOSTING_TEMPLATE_INVALID'); }
   // Deliberately small TOML subset, not a second general-purpose TOML parser.
   // Exactly one provider table and scalar allowlists exclude includes, alternate

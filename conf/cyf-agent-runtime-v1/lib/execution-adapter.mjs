@@ -432,7 +432,7 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
         close: () => {
           if (!closed) closed = (async () => {
             admitted = false; abort?.abort(); socket?.close(); rejectActivated?.(adapterError('RUNTIME_CHANNEL_STOPPED'));
-            await loop; await ingress; await Promise.allSettled([...inFlightSkillReceipts]); await replay; models?.reset(); await models?.running; await executor.close(); client.invalidateSession();
+            await loop; await ingress; await Promise.allSettled([...inFlightSkillReceipts]); await replay; await models?.close(); await executor.close(); client.invalidateSession();
             if (attached.get(options.subjectKey) === api) { attached.delete(options.subjectKey); known.delete(options.subjectKey); }
           })().catch(error => { closed = null; throw error; });
           return closed;

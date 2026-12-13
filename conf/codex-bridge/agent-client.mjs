@@ -5950,6 +5950,30 @@ const createProfileState = (profile, profileConfig = config, { deferNativeStartu
       },
       closing: adapter => { unbindProfileChatAdapter(state, adapter) }
     }
+    const spawnBase = async (profile, starting) => {
+      if (profile.runtimeIdentity) readModelAuthFile(profile.codexHome)
+      const schemaMeasurement = await measureCodexAppServerBinaryAsync(profile, profile.runtimeIdentity ? { environment: buildRuntimeExecutionEnvironment(profile) } : {})
+      if (!isCurrent()) return null
+      const adapter = await AppServerAdapter.spawnAsync(profile, { cwd: chatWorkdir, schemaMeasurement, shouldSpawn: () => !shuttingDown && isCurrent(),
+        ...(profile.runtimeIdentity ? { spawnFn: (binary, args, options) => spawn(binary, args, { ...options, env: { ...buildRuntimeExecutionEnvironment(profile), NO_PROXY: '*', no_proxy: '*' } }) } : {}) })
+      if (starting) state.appServerStartingAdapter = adapter
+      try { await adapter.verifySpawnedExecutable(); await adapter.initialize(profile.runtimeIdentity ? {fileAuth: runtimeFileAuthProvider(profile)} : {}) } catch (error) { if (state.appServerStartingAdapter === adapter) state.appServerStartingAdapter = null; await adapter.shutdown({ timeoutMs: 1000 }); throw error }
+      adapter.readback.hostedWireContract = hostedWireContract
+      if (!isCurrent()) { if (state.appServerStartingAdapter === adapter) state.appServerStartingAdapter = null; await adapter.shutdown({ timeoutMs: 1000 }); return null }
+      if (starting) state.appServerStartingAdapter = null
+      return adapter
+    }
+    // A warm conversation owns a private HOME. It cannot serve as the base
+    // adapter for a different revision or be restored under the new key.
+    state.prepareModelBase = async candidate => {
+      const adapter = await spawnBase(candidate, false)
+      if (!adapter) throw new Error('MODEL_BASE_UNAVAILABLE')
+      return { adapter, bind() {
+        const previous = state.appServerAdapter
+        replaceChatAdapter(state, adapter, adapterLifecycle)
+        return previous?.typedInspectionEngineState?.conversationKey ? null : previous
+      } }
+    }
     state.ensureAppServer = () => {
       if (!isCurrent() || state.appServerPermanentFailure) return Promise.resolve(null)
       if (state.appServerAdapter && !state.appServerAdapter.closed) return Promise.resolve(state.appServerAdapter)
@@ -5963,16 +5987,8 @@ const createProfileState = (profile, profileConfig = config, { deferNativeStartu
         const warm = await restoreProfileChatIdleAdapter(state, profile.runtimeIdentity ? buildRuntimeExecutionEnvironment(profile) : {})
         if (warm) { state.appServerRestartAttempt = 0; state.appServerNotBefore = 0; return warm }
         if (!isCurrent()) return null
-        if (profile.runtimeIdentity) readModelAuthFile(profile.codexHome)
-        const schemaMeasurement = await measureCodexAppServerBinaryAsync(profile, profile.runtimeIdentity ? { environment: buildRuntimeExecutionEnvironment(profile) } : {})
-        if (!isCurrent()) return null
-        const adapter = await AppServerAdapter.spawnAsync(profile, { cwd: chatWorkdir, schemaMeasurement, shouldSpawn: () => !shuttingDown && isCurrent(),
-          ...(profile.runtimeIdentity ? { spawnFn: (binary, args, options) => spawn(binary, args, { ...options, env: { ...buildRuntimeExecutionEnvironment(profile), NO_PROXY: '*', no_proxy: '*' } }) } : {}) })
-        state.appServerStartingAdapter = adapter
-        try { await adapter.verifySpawnedExecutable(); await adapter.initialize(profile.runtimeIdentity ? {fileAuth: runtimeFileAuthProvider(profile)} : {}) } catch (error) { if (state.appServerStartingAdapter === adapter) state.appServerStartingAdapter = null; await adapter.shutdown({ timeoutMs: 1000 }); throw error }
-        adapter.readback.hostedWireContract = hostedWireContract
-        if (!isCurrent()) { if (state.appServerStartingAdapter === adapter) state.appServerStartingAdapter = null; await adapter.shutdown({ timeoutMs: 1000 }); return null }
-        state.appServerStartingAdapter = null
+        const adapter = await spawnBase(profile, true)
+        if (!adapter) return null
         state.chatProviderShared = state.typedInspectionProfileRuntime?.canShareChatProvider(adapter.readback) === true
         await bindProfileChatAdapter(state, adapter, adapterLifecycle)
         state.appServerRestartAttempt = 0; state.appServerNotBefore = 0
@@ -6189,6 +6205,17 @@ export const bindProfileChatAdapter = async (state, adapter, { onExit = () => {}
   if (state.disposed || adapter.closed) return null
   const previous = state.appServerAdapter
   if (previous === adapter) return adapter
+  replaceChatAdapter(state, adapter, { onExit, onChange })
+  // Unknown baseline turns are retained, never interrupted merely to save a process.
+  // Conversation engines are already owned/closed by their runtime lifecycle.
+  if (previous && !previous.typedInspectionEngineState?.conversationKey && !state.retainedChatAdapters?.has(previous))
+    await previous.shutdown({ timeoutMs: 1000 })
+  if (!state.disposed) onChange()
+  return adapter
+}
+
+function replaceChatAdapter(state, adapter, { onExit, onChange }) {
+  const previous = state.appServerAdapter
   if (previous && state.appServerExitListener) previous.off('exit', state.appServerExitListener)
   state.appServerExitListener = null
   if (state.appServerRestartTimer) clearTimeout(state.appServerRestartTimer)
@@ -6203,12 +6230,6 @@ export const bindProfileChatAdapter = async (state, adapter, { onExit = () => {}
   }
   state.appServerExitListener = exitListener
   adapter.once('exit', exitListener)
-  // Unknown baseline turns are retained, never interrupted merely to save a process.
-  // Conversation engines are already owned/closed by their runtime lifecycle.
-  if (previous && !previous.typedInspectionEngineState?.conversationKey && !state.retainedChatAdapters?.has(previous))
-    await previous.shutdown({ timeoutMs: 1000 })
-  if (!state.disposed) onChange()
-  return adapter
 }
 
 export const unbindProfileChatAdapter = (state, adapter) => {
@@ -6286,6 +6307,7 @@ const disposeProfileStateOnce = async (state, reason) => {
   await state.typedInspectionProfilePromise
   await state.nativeExecutionProfilePromise
   await disposeAppServerState(state, { timeoutMs: 5000 })
+  await state.modelRetirement
   await state.textDiscussionProfileRuntime?.dispose()
   await state.typedInspectionProfileRuntime?.dispose()
   await state.nativeExecutionProfileRuntime?.dispose()

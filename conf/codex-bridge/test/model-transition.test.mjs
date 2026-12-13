@@ -24,7 +24,7 @@ test('late preparation, ABA, session reset and stale confirmation cannot commit'
     await gate.promise
     return {activate:()=>applied.push(revision), dispose:()=>discarded.push(revision)}
   })
-  read('a','1'); read('b','2'); read('a','3'); gate.resolve(); await m.running; await m.running
+  read('a','1'); await Promise.resolve(); read('b','2'); read('a','3'); gate.resolve(); await m.running; await m.running
   assert.deepEqual(discarded,['1']); read('a','1'); assert.deepEqual(applied,[])
   m.sent('old'); m.reset(); m.receive('old',{model:'a',revision:'3'}); await Promise.resolve()
   assert.deepEqual(discarded,['1','3']); assert.equal(m.snapshot(),null)
@@ -58,4 +58,11 @@ test('wire: opt-in, current session and post-probe read required, busy keeps old
   state.busy = false; await f.executors[0].heartbeat(); reply(); await f.tick()
   assert.equal(state.profile.codexModel,'new'); assert.equal(socket.sent.at(-1).modelTransition.status,'APPLIED')
   assert.equal(socket.sent.filter(x=>x.messageType==='agent.register').length,2)
+})
+
+test('a disconnect before preparation starts cannot launch a new probe; closed candidates are joined', async () => {
+  let calls = 0, closed = 0
+  const {m,read} = setup(async () => { calls++; return { dispose:async () => { await Promise.resolve(); closed++ } } })
+  read('a','1'); await m.close(); assert.equal(calls,0)
+  read('a','1'); await m.running; await m.close(); assert.equal(closed,1)
 })

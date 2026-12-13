@@ -120,3 +120,11 @@ test('managed native-only provider controls are trusted scalar settings, not pri
     assert.throws(() => validateHostingConfig(value), code('HOSTING_TEMPLATE_INVALID'))
   }
 })
+
+test('managed model synchronization is local opt-in, never a provider or path override', async () => {
+  const config = JSON.parse(await readFile(resolve(sourceRoot, 'hosting-control.example.json'), 'utf8'));
+  config.template.profile.modelSync = { enabled:true };
+  assert.equal(validateHostingConfig(config),config);
+  config.template.profile.modelSync.fixturePath = '/untrusted';
+  assert.throws(() => validateHostingConfig(config), { code:'HOSTING_TEMPLATE_INVALID' });
+});

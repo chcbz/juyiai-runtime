@@ -30,7 +30,9 @@ function samples(config, inputs, directory) {
       mimeType:input.mimeType === '*/*' ? 'text/plain' : input.mimeType, carrier:input.carrier,
       carrierContractDigest:input.carrierContractDigest, bytes, path }
     if (source.carrier === 'LOCAL_IMAGE') source.derivative = prepareImageDerivative(source, p => `/inputs/${basename(p)}`)
-    return { answer:sample.answer, source:{ ...source, path:`/inputs/${name}` } }
+    if (source.carrier === 'DIRECT_TEXT') delete source.path
+    else source.path = `/inputs/${name}`
+    return { answer:sample.answer, source }
   })
 }
 
@@ -44,7 +46,8 @@ async function challenge(runtime, config, receipts) {
     const cases = samples(config, m.supportedInputs, directory), sources = cases.map(c => c.source)
     const conversion = sources.length ? buildTypedInspectionNativeInputs({ authorizationId:randomUUID(),
       manifestDigest:canonicalSha256(sources.map(s => s.sha256)), sources,
-      adapters:{ localImage:{ supportedMimeTypes:['image/png'], toNativeInput:({path}) => ({type:'localImage', path}) } } }) : null
+      adapters:{ localAudio:{ supportedMimeTypes:['audio/wav'], toNativeInput:({path}) => ({type:'localAudio', path}) },
+        localImage:{ supportedMimeTypes:['image/png'], toNativeInput:({path}) => ({type:'localImage', path}) } } }) : null
     const nonce = randomUUID()
     const text = `Return a JSON array of strings only. First echo "${nonce}", then extract the verification code from each of the ${cases.length} following inputs in order. Read files at their authorized paths.`
     egress = runtime.egressFactory({ providerBaseUrl:p.typedInspectionProviderBaseUrl, networkConnectTimeoutMs:p.typedInspectionNetworkConnectTimeoutMs })
@@ -82,7 +85,7 @@ async function challenge(runtime, config, receipts) {
 }
 
 export function modelIdle(state) {
-  if (!state || state.processor.activeChats?.size || state.appServerPromise || state.processor.chatInbox?.count('recovery') || state.processor.inbox?.count('recovery') || state.disposed || state.profileClosing || state.processor.paused || state.processor.isBusy()
+  if (!state || state.modelRetirementFailed || state.processor.activeChats?.size || state.appServerPromise || state.processor.chatInbox?.count('recovery') || state.processor.inbox?.count('recovery') || state.disposed || state.profileClosing || state.processor.paused || state.processor.isBusy()
       || state.processor.drainPromise || state.conversationNativePollInFlight || state.nativeSkillJobs?.size
       || state.conversationToolAdapters?.size || state.appServerStartingAdapter || state.retainedChatAdapters?.size) return false
   return ['nativeExecution','textDiscussion','typedInspection'].every(name => {
@@ -110,7 +113,10 @@ export async function prepareModel(state, model, revision, config) {
     next.push(runtime)
     return runtime
   }
-  const dispose = async () => { await Promise.all(next.map(r => r.dispose())) }
+  let base
+  const dispose = async () => {
+    await Promise.all([base?.adapter.shutdown({timeoutMs:1000}), ...next.map(r => r.dispose())])
+  }
   try {
     const task = create(NativeExecutionProfileRuntime, native, candidate)
     const chat = create(TextDiscussionProfileRuntime, discussion, nativeExecutionProfile(candidate))
@@ -123,16 +129,27 @@ export async function prepareModel(state, model, revision, config) {
     requireProbe(native.nativeExecutionDeclaration().outputMimeTypes.every(t => task.nativeExecutionDeclaration().outputMimeTypes.includes(t))
       && (native.nativeExecutionDeclaration().supportedToolPolicyRefs || []).every(t => task.nativeExecutionDeclaration().supportedToolPolicyRefs?.includes(t))
       && (!native.nativeBrowserReady || task.nativeBrowserReady))
+    if (files && state.chatProviderShared) {
+      base = await state.prepareModelBase(candidate)
+      requireProbe(files.canShareChatProvider(base.adapter.readback))
+    }
     return { dispose, activate() {
       requireProbe(modelIdle(state) && state.nativeExecutionProfileRuntime === native)
+      requireProbe(base ? !base.adapter.closed : state.appServerAdapter && !state.appServerAdapter.closed && !state.appServerAdapter.typedInspectionEngineState?.conversationKey)
       if (files) files.chatAdapterLifecycle = materials.chatAdapterLifecycle
+      const retiredBase = base?.bind()
+      state.chatConversationKey = null
       Object.assign(profile, { codexModel:model, chatModel:model, modelRevision:revision,
         typedInspectionCarrierEvidencePath:candidate.typedInspectionCarrierEvidencePath,
         typedInspectionCarrierEvidenceDigest:candidate.typedInspectionCarrierEvidenceDigest })
       Object.assign(state, { nativeExecutionProfileRuntime:task, textDiscussionProfileRuntime:chat, typedInspectionProfileRuntime:files,
         nativeExecutionProfilePromise:Promise.resolve(task.nativeExecutionDeclaration()),
         textDiscussionProfilePromise:Promise.resolve(chat.discussionCostConfiguration()), typedInspectionProfilePromise:Promise.resolve(files) })
-      void Promise.allSettled(old.filter(Boolean).map(r => r.dispose()))
+      const retire = async () => {
+        await Promise.all([retiredBase?.shutdown({timeoutMs:1000}), ...old.filter(Boolean).map(r => r.dispose())])
+      }
+      state.modelRetirement = Promise.all([state.modelRetirement, retire()]).then(() => undefined)
+      state.modelRetirement.catch(() => { state.modelRetirementFailed = true })
     } }
   } catch (error) { await dispose(); throw error }
 }
