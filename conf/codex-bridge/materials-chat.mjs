@@ -58,6 +58,7 @@ export function chatConversationKey(profile, message) {
     tenantId: message.tenantId, clientId: message.clientId, ownerJiacn: message.ownerJiacn,
     profileId: profile.profileId, agentId: profile.agentId, conversationId: message.conversationId,
     conversationGeneration: String(message.conversationGeneration), taskAuthorityDigest: chatTaskAuthorityDigest(message),
+    ...(profile.modelRevision ? { revision:profile.modelRevision } : {}),
     policy: buildTypedInspectionCodexConfig(profile), model: profile.chatModel || profile.codexModel || 'default',
     effort: profile.chatReasoningEffort || '' })
 }

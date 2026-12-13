@@ -1,3 +1,4 @@
+import { ModelTransition } from '../../codex-bridge/model-transition.mjs';
 // Wire r1 boundary, API fixture87c894dc. One transport/client per full subject.
 // Session credentials live only here; outbound work checkpoints hold no proof.
 import { isManagementMessage } from '../../codex-bridge/skill-management-wire.mjs';
@@ -145,6 +146,14 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
         if (!send(envelope)) observer.sendFailed(envelope.messageId);
         return true;
       };
+      const modelConfig = options.agent.profile?.modelSync;
+      const models = modelConfig?.enabled === true ? new ModelTransition({
+        current: ready, idle: () => executor.modelIdle(),
+        prepare: (model, revision) => executor.prepareModel(model, revision, modelConfig),
+        reread: () => { void api.heartbeat(); },
+        refresh: () => { try { if (!register()) socket?.close(); } catch { socket?.close(); } },
+        report: status => logger('runtime-model-transition', { subjectKey:options.subjectKey, status })
+      }) : null;
       const transport = {
         ready, reportReady: () => admitted && channelConfirmed && !!client.currentSession && socket?.readyState === 1, send, readyCommandTypes: () => ready() ? executor.readyCommandTypes().filter(type => requestTypes.includes(type)) : [], headers: () => client.sessionHeaders(),
         acknowledge: (command, status, version) => client.acknowledge(runtimeAckWireContext(command), status, version, { signal: abort?.signal }), nativeFetch: (url, opts) => client.nativeFetch(url, opts),
@@ -157,7 +166,7 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
         replay = Promise.resolve().then(() => executor.resume({ heartbeat })).catch(error => logger('runtime-replay-failed', { code: error.code || 'REPLAY_FAILED' }));
         void replay.finally(() => { replay = null; });
       };
-      const disconnect = () => { reportCosts=costProfileReporter();profileSequence=0n;profileSha=null;recheckProfile=null;registrationEpoch++; channelState = 'disconnected'; lastPresenceAckAt = null; registeredAt = null; serviceReadyAt = null; channelConfirmed = false; managementSession = null; observer?.disconnect(); executor.disconnected(); client.invalidateSession(); };
+      const disconnect = () => { models?.reset(); reportCosts=costProfileReporter();profileSequence=0n;profileSha=null;recheckProfile=null;registrationEpoch++; channelState = 'disconnected'; lastPresenceAckAt = null; registeredAt = null; serviceReadyAt = null; channelConfirmed = false; managementSession = null; observer?.disconnect(); executor.disconnected(); client.invalidateSession(); };
       const connectOnce = async signal => {
         channelState = 'connecting';
         const authStart=performance.now();
@@ -227,6 +236,10 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
               // activation waits for the follow-up catalog registration ACK; otherwise the
               // shared host could freeze INITIALIZED while re-registration is in flight.
               const measuring = executor.bindSkillSession?.(skillSessionBinding(payload, session)) === true;
+              if (models && !measuring && ready()) {
+                models.registered(executor.state().profile.codexModel);
+                void api.heartbeat();
+              }
               if (!measuring) { if(!reported && opened!==null && ready()){ reported=true;try{logger('runtime-channel-timing',{subjectKey:options.subjectKey,phase:'registered-ready',socketOpenMs:opened-authenticated,registrationMs:performance.now()-opened})}catch{} } resolveActivated?.(); resume(); }
               return;
             }
@@ -253,6 +266,11 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
             const managementAuthorized = () => managementSession === session && !!managementFacts;
             if (!channelConfirmed && !managementAuthorized()) {
               if (managementFacts) logger('runtime-management-not-admitted', { ...managementFacts, code: 'CHANNEL_NOT_CONFIRMED' });
+              return;
+            }
+            if (frame.messageType === 'runtime.model.changed') {
+              if (models && ready() && frame.agentId === session.canonicalAgentId && frame.notificationVersion === 1
+                  && ['tenantId','clientId','installationId','hostId','runtimeInstanceId','sessionGeneration'].every(key => frame[key] === session[key])) void api.heartbeat();
               return;
             }
             // Read-only, task preparation only. No command ingress, durable ACK, engine startup or remote action.
@@ -313,6 +331,10 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
               }
               // Do not log the frame, arbitrary trace fields, error text or tokens.
               lastPresenceAckAt = Date.now();
+              if (models && payload.code === 'E0' && payload.status === 'online'
+                  && ['installationId','hostId','sessionGeneration'].every(key => payload[key] === session[key])) {
+                models.receive(payload.correlationId, payload.modelTarget);
+              }
               logger('runtime-control-receipt', { type: 'agent_status_updated' }); return;
             }
             // Validated informational control events never enter the durable business processor.
@@ -392,7 +414,11 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
             } catch { /* a changed/unavailable toolchain withdraws, never warms the engine */ }
             epoch=observeProfile(sha);
           }
-          if (send(module.buildProtocolEnvelope('agent.presence', { ...(epoch?{configurationEpoch:epoch}:{}), messageId: randomUUID(), status: readyWithHealth(healthy) ? 'online' : 'offline', durableStateHealthy: healthy }, executor.state().profile, instanceId))) lastPresenceSentAt = Date.now();
+          const presence = module.buildProtocolEnvelope('agent.presence', { messageId:randomUUID(), ...(epoch?{configurationEpoch:epoch}:{}),
+            ...(models ? { modelSync:1, modelTransition:models.snapshot() } : {}),
+            status: readyWithHealth(healthy) ? 'online' : 'offline', durableStateHealthy: healthy }, executor.state().profile, instanceId);
+          models?.sent(presence.messageId);
+          if (send(presence)) lastPresenceSentAt = Date.now();
           // Health revocation never removes authorization to report known outcomes.
           if (!healthy) { declaredHealthy = false; executor.suspendAdmission(); }
           else if (!declaredHealthy) register();
@@ -406,7 +432,7 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
         close: () => {
           if (!closed) closed = (async () => {
             admitted = false; abort?.abort(); socket?.close(); rejectActivated?.(adapterError('RUNTIME_CHANNEL_STOPPED'));
-            await loop; await ingress; await Promise.allSettled([...inFlightSkillReceipts]); await replay; await executor.close(); client.invalidateSession();
+            await loop; await ingress; await Promise.allSettled([...inFlightSkillReceipts]); await replay; models?.reset(); await models?.running; await executor.close(); client.invalidateSession();
             if (attached.get(options.subjectKey) === api) { attached.delete(options.subjectKey); known.delete(options.subjectKey); }
           })().catch(error => { closed = null; throw error; });
           return closed;
@@ -415,7 +441,7 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
         health: () => { const isReady = ready(); return ({ subjectKey: options.subjectKey, agentId: options.agent.manifest.canonicalAgentId,
           connected: !!client.currentSession && socket?.readyState === 1, registered: channelConfirmed,
           ready: isReady, channelState: isReady ? 'ready' : channelState,
-          lastPresenceSentAt, lastPresenceAckAt, lastFailure }); },
+          ...(models ? { modelTransition:models.snapshot() } : {}), lastPresenceSentAt, lastPresenceAckAt, lastFailure }); },
         sessionGeneration: () => client.lastGeneration,
         evidence: () => {
           if (!ready() || !registeredAt || !serviceReadyAt || !client.currentSession) return null;
@@ -478,6 +504,8 @@ export const EXECUTION_PAYLOAD_FILES = Object.freeze([
   "native-execution-profile.mjs",
   "native-document-toolchain.mjs",
   "native-release-readiness.mjs",
+  "model-transition.mjs",
+  "model-candidate.mjs",
   "native-browser-toolchain.mjs",
   "app-server-adapter.mjs",
   "app-server-usage.mjs",

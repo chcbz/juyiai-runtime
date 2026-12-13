@@ -1,3 +1,4 @@
+import { modelIdle, prepareModel } from './model-candidate.mjs'
 import { bindInstalledCapability } from './native-installed-capability.mjs'
 import { onNewInstallation, storeLocalRunnerReadback, loadLocalRunnerReadback, certifyNativeRelease, loadNativeRelease, certifyTypedRelease, loadTypedRelease } from './native-release-readiness.mjs'
 import { validateNativeImageSettings } from './native-image-tool.mjs'
@@ -4843,7 +4844,7 @@ export const runFastChat = async (profile, message, {
     const effectiveInstructionSourceHash = instructionSourceHash
       ? (typedRequest ? canonicalSha256({ base: instructionSourceHash, typedContractBinding }) : instructionSourceHash)
       : canonicalSha256({ source: 'runtime-static', instructions: developerInstructions, ...(typedRequest ? { typedContractBinding } : {}) })
-    const effectiveModelConfigHash = modelConfigHash || canonicalSha256({ model: profile.chatModel || profile.codexModel || 'default', effort: profile.chatReasoningEffort || '', ...(conversationState ? { configDigest: (conversationState.memoryConfigDigest || conversationState.configDigest) } : { config: selectedAdapter.readback?.config || {} }) })
+    const effectiveModelConfigHash = modelConfigHash || canonicalSha256({ ...(profile.modelRevision ? { revision:profile.modelRevision } : {}), model: profile.chatModel || profile.codexModel || 'default', effort: profile.chatReasoningEffort || '', ...(conversationState ? { configDigest: (conversationState.memoryConfigDigest || conversationState.configDigest) } : { config: selectedAdapter.readback?.config || {} }) })
     const key = buildThreadKey({ tenantId: message.tenantId, clientId: message.clientId, ownerJiacn: message.ownerJiacn, profileId: profile.profileId, agentId: profile.agentId, conversationId: message.conversationId, mode: 'CHAT', workspaceScopeHash: 'none', cwd: chatWorkdir, enginePolicyHash: effectiveEnginePolicyHash, toolPolicyHash: effectiveToolPolicyHash, instructionSourceHash: effectiveInstructionSourceHash, modelConfigHash: effectiveModelConfigHash, conversationGeneration: String(message.conversationGeneration), taskAuthorityDigest: chatTaskAuthorityDigest(message) })
     metrics.queueAt = Date.now()
     const prior = materials ? bindingStore?.get(key) || null : bindingStore?.get(key)
@@ -6496,6 +6497,8 @@ export const createRuntimeExecutionHost = ({ agents, runtimeInstanceId, apiOrigi
           if (!entry.state || entry.closed || !transport || typeof transport.ready !== 'function' || typeof transport.send !== 'function') throw new AgentProtocolError('RUNTIME_TRANSPORT_REQUIRED', 'A bound Runtime transport is required')
           entry.state.runtimeTransport = transport
         },
+        modelIdle: () => !entry.closed && !isProfileBusy(entry.profile) && modelIdle(entry.state),
+        prepareModel: (model, revision, settings) => prepareModel(entry.state, model, revision, settings),
         reconcilePositionSkills: async () => {
           const state = entry.state, transport = state?.runtimeTransport
           if (!state || entry.closed || !transport?.ready?.()) return

@@ -42,10 +42,10 @@ export async function fixture(t, { count = 3, sameAgentId = false, firstIdentity
 
 // M3 adapter acceptance: exact Wire r1 token-free registration and per-subject
 // lifecycle. Synthetic socket/HTTP only; no server/production claim.
-export async function channelFixture(t, { ackRegistration = true, nativeWorkNotifications = null, workspaceFileWorkNotifications = null, archiveJobDiscovery = null, chatReady = false, types = ['TASK_INVITE'], healthy = true, validateBusiness = false, firstIdentity = {}, hostId = 'stable-host', instanceId = 'boot-fixture', previousGeneration = 6, comparePrepared, measureSkills = false, sessionFailureOnce = null, reconcileSkills = false } = {}) {
+export async function channelFixture(t, { ackRegistration = true, nativeWorkNotifications = null, workspaceFileWorkNotifications = null, archiveJobDiscovery = null, chatReady = false, types = ['TASK_INVITE'], healthy = true, validateBusiness = false, firstIdentity = {}, hostId = 'stable-host', instanceId = 'boot-fixture', previousGeneration = 6, comparePrepared, measureSkills = false, sessionFailureOnce = null, reconcileSkills = false, modelSync = false } = {}) {
   const { EventEmitter } = await import('node:events');
   const { RuntimeV1Client } = await import('../lib/runtime-client.mjs');
-  const f = await fixture(t, { count: 2, firstIdentity }); f.raw.hostId=hostId; const config = await f.config();
+  const f = await fixture(t, { count: 2, firstIdentity }); f.raw.hostId=hostId; if (modelSync) await f.profile(0, {modelSync:{enabled:true}}); const config = await f.config();
   const requests = []; const sockets = []; const engines = new Map(); const logs = [];
   const normalize = validateBusiness ? (await import('../../codex-bridge/agent-client.mjs')).normalizeInboundMessage : null;
   const socketEvents = new EventEmitter();
@@ -93,6 +93,7 @@ export async function channelFixture(t, { ackRegistration = true, nativeWorkNoti
           bindWorkNotifications: version => { state.workNotificationVersion = version; },
           comparePreparedInstruction: (outputs,pin,session) => { (state.instructionReads ||= []).push([outputs,pin,session.sessionGeneration]);return state.preparedGroup; },
           comparePreparedLocalTask: outputs => { (state.preparedReads ||= []).push(outputs);return comparePrepared ? comparePrepared(outputs) : state.preparedGroup; },
+          modelIdle: () => !state.busy, prepareModel: model => state.prepareModel(model),
           nativeWorkAvailable: () => { state.workHints = (state.workHints || 0) + 1; },
           bindWorkspaceFileWorkNotifications: version => { state.fileWorkNotificationVersion = version; },
           workspaceFileWorkAvailable: () => { state.fileWorkHints = (state.fileWorkHints || 0) + 1; },
