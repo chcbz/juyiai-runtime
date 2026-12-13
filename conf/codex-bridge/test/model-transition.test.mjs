@@ -42,7 +42,7 @@ test('no swap during dispatch, in-flight discovery, native skill or retained ada
 })
 test('wire: opt-in, current session and post-probe read required, busy keeps old model until register/ACK', async t => {
   const f = await channelFixture(t,{modelSync:true})
-  const [state] = f.states(); state.busy = true; state.profile.codexModel = 'old'
+  const [state] = f.states(); state.busy = true; state.profile = { ...state.profile, codexModel:'old' }
   state.prepareModel = async model => ({ activate(){state.profile.codexModel = model}, dispose(){} })
   for (const e of f.executors) await e.activate()
   const [socket,peer] = f.sockets
