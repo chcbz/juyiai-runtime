@@ -1,7 +1,7 @@
 import { beginProviderUsage } from '../../skills/native-image/scripts/provider-usage.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { SkillConversationLane, parseSkillInputSnapshot, validateCommittedSkillResult, skillCommandFromWire } from '../skill-conversation.mjs'
@@ -911,4 +911,58 @@ test('live skill slots: staggered arrivals share five slots across agents, seria
   await finish(b,'B1'); await a.poll(); assert.equal(started.at(-1),'A6'); await finish(a,'A1'); await a.poll(); assert.equal(started.at(-1),'A7')
   for (const id of [...a.lane.jobs.keys()]) await finish(a,id)
   assert.equal(slots.active.size,0); assert.deepEqual(errors,[])
+})
+
+function inputTransfers(t, program = true) {
+  const f = fixture(t)
+  if (program) f.c.toolPolicyRef = 'NATIVE_PROGRAM_V1'
+  f.c.inputRefs = ['first', 'second', 'third', 'fourth']
+  const inputs = f.c.inputRefs.map(inputRef => ({ inputRef, byteLength: String(inputRef.length), sha256: skillHash(Buffer.from(inputRef)) }))
+  const store = new SkillExecutionStore({ rootDirectory: f.options.rootDir, scope, command: f.c })
+  const execution = new AbortController()
+  return { lane: f.lane, inputs, store, execution,
+    run: () => f.lane.materializeInputs(store, inputs, '/test', () => ({}), () => execution.signal.throwIfAborted(), execution.signal) }
+}
+
+for (const program of [true, false]) test(`ordered bounded file transfers: program=${program}`, async t => {
+  const f = inputTransfers(t, program)
+  let active = 0, maximum = 0
+  const finished = []
+  f.lane.readInput = async (_path, _command, _fence, input) => {
+    maximum = Math.max(++active, maximum)
+    if (input.inputRef === 'first') await new Promise(resolve => setImmediate(resolve))
+    finished.push(input.inputRef); active--
+    return [Buffer.from(input.inputRef)]
+  }
+  const result = await f.run()
+  assert.equal(maximum, program ? 2 : 1)
+  assert.equal(finished[0], program ? 'second' : 'first')
+  assert.deepEqual(result.map(i => readFileSync(i.path, 'utf8')), f.store.command.inputRefs)
+})
+
+test('bad input cancels and drains the other stream before rejection, never launches remaining refs', async t => {
+  const f = inputTransfers(t), started = []
+  let drained = false
+  f.lane.readInput = async (_path, _command, _fence, input, _check, signal) => {
+    started.push(input.inputRef)
+    if (input.inputRef === 'first') return [Buffer.from('wrong')]
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+    await new Promise(resolve => setImmediate(resolve)); drained = true; signal.throwIfAborted()
+  }
+  await assert.rejects(f.run(), /SKILL_INPUT_BYTES_INVALID/)
+  assert.equal(drained, true)
+  assert.deepEqual(started, ['first', 'second'])
+  assert.equal(f.execution.signal.aborted, false)
+  assert.ok(!readdirSync(f.store.directory).some(name => name.startsWith('input-')))
+  assert.deepEqual(readdirSync(resolve(f.store.directory, 'inputs')), [])
+})
+
+test('lease loss while receiving inputs cannot return a sparse successful snapshot', async t => {
+  const f = inputTransfers(t)
+  f.lane.readInput = async () => {
+    f.execution.abort(Object.assign(new Error('SKILL_LEASE_UNCERTAIN'), {code: 'SKILL_LEASE_UNCERTAIN'}))
+    return [Buffer.from('first')]
+  }
+  await assert.rejects(f.run(), /SKILL_LEASE_UNCERTAIN/)
+  assert.deepEqual(readdirSync(resolve(f.store.directory, 'inputs')), [])
 })

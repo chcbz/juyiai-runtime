@@ -4,7 +4,7 @@ import { SkillUsageDelivery } from './skill-usage-delivery.mjs'
 import { openAsBlob } from 'node:fs'
 import { resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { executeSkill, parseSkillCommand, skillDigest, skillId, skillSha } from './skill-executor.mjs'
+import { NATIVE_PROGRAM_POLICY, executeSkill, parseSkillCommand, skillDigest, skillId, skillSha } from './skill-executor.mjs'
 import { SkillExecutionStore, validateSkillInputReceipts } from './skill-execution-store.mjs'
 import { nativePositiveLong } from './conversation-native.mjs'
 import { parseSkillJson, validateSkillData } from './skill-manifest.mjs'
@@ -114,6 +114,39 @@ export class SkillConversationLane extends SkillUsageDelivery {
         || reply.headers?.get?.('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/octet-stream') fail('SKILL_INPUT_READ_UNCERTAIN')
     checkLease()
     return reply.body
+  }
+
+  async materializeInputs(store, inputs, path, currentFence, checkLease, executionSignal) {
+    // The snapshot has already established unique refs. Keep program input order
+    // independent of transfer completion, with at most two streams per order.
+    const { command } = store
+    const width = command.toolPolicyRef === NATIVE_PROGRAM_POLICY ? 2 : 1
+    const result = new Array(inputs.length)
+    const stop = new AbortController()
+    const signal = AbortSignal.any([executionSignal, stop.signal])
+    const active = () => { checkLease(); signal.throwIfAborted() }
+    let next = 0
+    const transfer = async () => {
+      while (next < inputs.length && !signal.aborted) {
+        const index = next++, input = inputs[index]
+        try {
+          result[index] = await store.materializeInput(input,
+            () => this.readInput(path, command, currentFence(), input, active, signal), active)
+        } catch (error) {
+          stop.abort(error)
+          return
+        }
+      }
+    }
+    // Drain cancelled streams and temporary files before recovery can start.
+    await Promise.all(Array.from({ length: Math.min(width, inputs.length) }, transfer))
+    checkLease()
+    if (signal.aborted) {
+      const cause = signal.reason
+      if (typeof cause?.code === 'string' && /^SKILL_/.test(cause.code)) throw cause
+      fail('SKILL_INPUT_READ_UNCERTAIN', cause)
+    }
+    return result
   }
 
   nextRecoveryAt() {
@@ -343,18 +376,7 @@ export class SkillConversationLane extends SkillUsageDelivery {
         const savedInputs = store.read('inputs-snapshot')
         if (savedInputs && skillDigest(savedInputs.inputs) !== skillDigest(inputs)) fail('SKILL_INPUT_SNAPSHOT_INVALID')
         if (!savedInputs) store.write('inputs-snapshot', { schemaVersion: 1, inputs })
-        const materialized = []
-        for (const input of inputs) {
-          try {
-            materialized.push(await store.materializeInput(input,
-              () => this.readInput(path, command, fence, input, checkLease, executionAbort.signal), checkLease))
-          } catch (cause) {
-            checkLease()
-            if (typeof cause?.code === 'string' && /^SKILL_/.test(cause.code)) throw cause
-            fail('SKILL_INPUT_READ_UNCERTAIN', cause)
-          }
-        }
-        return materialized
+        return this.materializeInputs(store, inputs, path, () => fence, checkLease, executionAbort.signal)
       },
       stageOutputs: async (_command, artifacts) => {
         for (const artifact of artifacts) {
