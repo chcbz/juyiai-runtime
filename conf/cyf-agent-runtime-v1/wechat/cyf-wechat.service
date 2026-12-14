@@ -1,0 +1,18 @@
+[Unit]
+Description=Dedicated local WeChat adapter
+BindsTo=isp-wechat.service
+After=isp-wechat.service
+
+[Service]
+User=isp
+Group=isp
+ExecStart=/usr/bin/python3 -IB /home/isp/apps/cyf-wechat-adapter/adapter.py
+StateDirectory=cyf-wechat
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+LimitCORE=0

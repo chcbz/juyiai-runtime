@@ -1,0 +1,12 @@
+[Unit]
+Description=Local Runtime WeChat submission socket
+
+[Socket]
+ListenStream=/run/cyf-wechat/delivery.sock
+DirectoryMode=0700
+SocketMode=0600
+SocketUser=root
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

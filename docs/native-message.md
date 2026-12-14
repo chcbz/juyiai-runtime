@@ -45,3 +45,13 @@
 * `/v1/send`：在相同请求上增加 `{session, title, content}`。适配器须在投递前再次核验全部绑定、时限和当前会话，按 `operation` 持久防重，只提交一次纯文本。明确受理或拒绝才返回 `{operation, session, status:"ACCEPTED"}` 或 `REJECTED`。不确定时不要伪造成功，不要重试。不得记录账号、正文或登录信息。
 
 API 票据只允许领取一次，领取即清空暂存标题和正文。密议最长 60 秒、定时最长 180 秒，授权或事项先到期则提前失效。未领取超时为 EXPIRED；发送中断或回执不匹配为 UNKNOWN，不重投。只有 ACCEPTED 允许消息事项继续自动验收，不表示送达或已读。上线前应在指定客户端单独验证切号、好友删除、发送后断线和回执丢失。
+
+## Linux 微信桌面驱动（可选组件，默认不启动）
+
+适用已独占的 `isp-wechat.service`、微信 Linux 4.1.13.29、私有 Xvfb :114、1280×900、原窗口布局及简体中文。需系统 Python3、PyGObject / AT-SPI / Gdk、libXtst。只支持文本。禁止在交互使用或并行操作的桌面启用；X11 不能提供原子收件人证明。不是微信官方发送 API，窗口遮挡、换肤、缩放、昵称变更、会话切换均可能需要重新核验。只在专用受控桌面使用，不能替代 API 的逐收件人授权。
+
+- 从已核验的 Runtime 制品 `runtime/wechat/` 单独安装适配器脚本至 `/home/isp/apps/cyf-wechat-adapter/`（root 所有，isp 仅可读执行），按原主机流程安装同目录 socket/service。`isp-wechat-accessibility.conf.example` 为微信服务的启动配置示例，需本人手动登录。**不**变更 Runtime 或微信服务的用户身份。systemd 持有 root 的 0600 Unix socket，进程以 isp 运行，只接受 UID 0；不开放 TCP。不要把适配器、桌面总线或授权文件挂到技能执行环境。
+- 先在专用桌面核实本人微信号。手工在微信主窗口搜索完整好友微信号，确认“联系人”下只有一个匹配项，且第二行完整显示 `微信号：目标账号`，不是手机号、备注、群聊或网络搜索。以 isp 执行 `/usr/bin/python3 -IB /home/isp/apps/cyf-wechat-adapter/desktop.py <目标微信号>` 只读取得进程/头像、标题、标识行摘要。必须由可信操作员比对，不能自动信任探测输出。未能确认则不配置。进程重启后重验；换号前必须停止 socket 和 service 并移除旧绑定。头像和像素摘要不是密码或平台签发的身份凭证。
+- `/etc/cyf-wechat` 为 root:isp 0750，`bindings.json` 为 root:isp 0640，结构为 `{"sender":"发送微信号","senderPin":"经核验的会话摘要","friends":{"收件微信号":{"title":"经核验的标题摘要","badge":"经核验的微信号行摘要","until":0}}}`。until 是实际授权截止的 Unix 毫秒，0 不允许发送。使用原子替换。运行时读取，不写入仓库。若上游收件授权撤销，应同步撤销本地绑定。
+- 本人配置 `nativeMessage.socket` 指向 `/run/cyf-wechat/delivery.sock`，`channels.WECHAT` 等于经核实的 sender。SMTP 同时使用时保留 `smtpFile` 和 `channels.EMAIL`。激活前先验证系统服务、回执与限流。停止时先禁用新请求，排空后停止 socket 和 service。`/var/lib/cyf-wechat/operations.sqlite` 仅记尝试过的操作摘要，不含正文和收件账号，不可随代码回滚或清理。
+- 接口串行执行。resolve 校验指定联系人的已见证标识行、窗口、会话和空草稿，send 重新核对配置、时限和会话，落盘防重后再填入纯文本并点击一次验证过的发送按钮。不读取聊天内容，不使用剪贴板或模拟键盘。客户端清空输入且消息列表增加只表示本地受理，不证明送达。状态不明不重发；异常如有残留草稿应由本人处理，禁止自动补发。

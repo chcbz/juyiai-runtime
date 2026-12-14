@@ -1,0 +1,190 @@
+"""Guarded Linux WeChat 4.1.13.29 driver for a dedicated 1280x900 Xvfb.
+
+The client omits the account ID from its accessibility tree. Only accept a
+manually witnessed, session-bound sender and exact contact badge. No OCR,
+clipboard, blind keyboard input, chat log extraction, or display-name lookup.
+"""
+import ctypes as c
+import hashlib
+import os
+import re
+import time
+from pathlib import Path
+
+SEARCH = '0.0.0.0.1.0.0.1.1.0.0.0.1.2'
+TOOLBAR = '0.0.0.0.0'
+CHAT = '0.0.0.0.1.0.0.1.0.0.0.0.1'
+TITLE = CHAT + '.0.0.0.0.0.1.1.1.0'
+EDITOR = CHAT + '.1.0.2.2.0.0'
+SEND = CHAT + '.1.0.2.2.2.2.2.1'
+HISTORY = CHAT + '.1.1.0.0'
+
+
+def check(ok):
+    if not ok:
+        raise ValueError('desktop unavailable')
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def process():
+    matches = []
+    for p in Path('/proc').glob('[0-9]*'):
+        try:
+            if (p.stat().st_uid == os.geteuid() and os.readlink(p/'exe') == '/home/isp/apps/wechat/wechat'
+                    and any(line.endswith(':/system.slice/isp-wechat.service') for line in (p/'cgroup').read_text().splitlines())):
+                matches.append(p)
+        except OSError:
+            continue
+    check(len(matches) == 1)
+    return matches[0]
+
+
+class Desktop:
+    def __init__(self):
+        self.proc = process()
+        values = (self.proc/'environ').read_bytes().split(b'\0')
+        env = {k: v for k, _, v in (s.decode(errors='replace').partition('=') for s in values)
+               if k in ('DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS')}
+        check(env['DISPLAY'] == ':114' and env['XAUTHORITY'] == '/run/isp-wechat/Xauthority'
+              and env['XDG_RUNTIME_DIR'] == '/run/isp-wechat' and env['DBUS_SESSION_BUS_ADDRESS'].startswith('unix:'))
+        os.environ.pop('AT_SPI_BUS_ADDRESS', None)
+        os.environ.update(env)
+        import gi
+        gi.require_version('Atspi', '2.0')
+        gi.require_version('Gdk', '3.0')
+        from gi.repository import Atspi, Gdk, GLib
+        self.spi, self.screen, self.context = Atspi, Gdk.get_default_root_window(), GLib.MainContext.default()
+        root = Atspi.get_desktop(0)
+        apps = [root.get_child_at_index(i) for i in range(root.get_child_count())]
+        matches = [app for app in apps if app and app.get_process_id() == int(self.proc.name)]
+        check(len(matches) == 1 and self.screen.get_width() == 1280 and self.screen.get_height() == 900)
+        self.app = matches[0]
+        self.app.set_cache_mask(Atspi.Cache.NONE)
+
+    def flush(self):
+        for _ in range(128):
+            if not self.context.iteration(False):
+                break
+        self.app.clear_cache()
+
+    def at(self, path):
+        obj = self.app
+        for part in path.split('.'):
+            obj = obj.get_child_at_index(int(part))
+            check(obj is not None)
+        states = obj.get_state_set()
+        check(all(states.contains(s) for s in (self.spi.StateType.VISIBLE, self.spi.StateType.SHOWING)))
+        return obj
+
+    def rect(self, obj):
+        r = obj.get_extents(self.spi.CoordType.SCREEN)
+        return r.x, r.y, r.width, r.height
+
+    def pixels(self, x, y, w, h):
+        from gi.repository import Gdk
+        image = Gdk.pixbuf_get_from_window(self.screen, x, y, w, h)
+        check(image and len(set(image.get_pixels())) >= 16)
+        return digest(image.save_to_bufferv("png", [], [])[1])
+
+    def sender_pin(self):
+        self.flush()
+        check(self.app.get_process_id() == int(self.proc.name) and self.proc == process())
+        check(self.rect(self.at('0')) == (174, 112, 883, 653))
+        check(self.rect(self.at(TOOLBAR)) == (175, 113, 60, 651) and self.at(TOOLBAR+'.1').get_name() == '通讯录')
+        boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        start = (self.proc/'stat').read_text().split()[21]
+        return digest(f'{boot}:{self.proc.name}:{start}:{self.pixels(198,151,32,32)}'.encode())
+
+    def candidate(self, account):
+        check(re.fullmatch('[a-zA-Z0-9_-]{1,20}', account))
+        check(self.app.get_child_count() == 2 and self.at(SEARCH).get_text(0, -1) == account)
+        items = self.at('1.0.1')
+        check(items.get_role_name() == 'list' and items.get_child_count() >= 2)
+        check(self.at('1.0.1.0').get_name() == '联系人')
+        if items.get_child_count() > 2:
+            following = self.at('1.0.1.2')
+            check(self.rect(following)[3] == 32 and following.get_name() in ('群聊', '聊天记录', '搜索网络', '公众号', '网络搜索'))
+        row = self.at('1.0.1.1')
+        check(row.get_role_name() == 'list item' and self.rect(row) == (247, 216, 320, 64) and row.get_name())
+        return row, {'title': digest(row.get_name().encode()), 'badge': self.pixels(320, 258, 240, 30)}
+
+    def click(self, control):
+        # Qt advertises SetFocus only. Hit the center of the verified control in this pinned layout.
+        check(control.get_state_set().contains(self.spi.StateType.ENABLED))
+        x, y, w, h = self.rect(control)
+        x, y = round((x+w/2)*25/24), round((y+h/2)*25/24)
+        x11 = c.CDLL('libX11.so.6')
+        x11.XOpenDisplay.restype = c.c_void_p
+        display = c.c_void_p(x11.XOpenDisplay(None))
+        check(display.value)
+        try:
+            xt = c.CDLL('libXtst.so.6')
+            check(xt.XTestFakeMotionEvent(display, -1, x, y, 0))
+            check(xt.XTestFakeButtonEvent(display, 1, 1, 0))
+            check(xt.XTestFakeButtonEvent(display, 1, 0, 0))
+            x11.XSync(display, 0)
+        finally:
+            x11.XCloseDisplay(display)
+
+    def verify(self, cfg, account, value):
+        check(self.sender_pin() == cfg['senderPin'] and self.app.get_child_count() == 1)
+        check(digest(self.at(TITLE).get_name().encode()) == cfg['friends'][account]['title'])
+        editor = self.at(EDITOR)
+        check(editor.get_role_name() == 'text' and editor.get_text(0, -1) == value)
+        return editor
+
+    def select(self, cfg, account, deadline):
+        check(self.sender_pin() == cfg['senderPin'] and self.app.get_child_count() == 1)
+        search = self.at(SEARCH)
+        check(search.get_role_name() == 'text' and search.get_name() in ('搜索','Search') and search.get_character_count() == 0)
+        check(search.grab_focus() and search.set_text_contents(account))
+        try:
+            time.sleep(1)
+            check(self.sender_pin() == cfg['senderPin'])
+            row, pins = self.candidate(account)
+            check(all(cfg['friends'][account][k] == v for k, v in pins.items()))
+            check(int(time.time()*1000) < deadline)
+            self.click(row)
+            time.sleep(.6)
+            self.verify(cfg, account, '')
+        except Exception:
+            if search.get_text(0, -1) == account:
+                search.set_text_contents('')
+            raise
+
+    def submit(self, cfg, account, text, active):
+        editor = self.verify(cfg, account, '')
+        check(editor.grab_focus() and active())
+        started = False
+        try:
+            check(editor.set_text_contents(text))
+            time.sleep(.3)
+            self.verify(cfg, account, text)
+            before = self.at(HISTORY).get_child_count()
+            button = self.at(SEND)
+            check(button.get_role_name() == 'push button' and button.get_name() == '发送')
+            check(self.rect(button) == (988, 722, 48, 24) and active())
+            started = True
+            self.click(button)
+            time.sleep(1)
+            self.verify(cfg, account, '')
+            # Client UI acceptance only; not a recipient delivery receipt.
+            return 'ACCEPTED' if self.at(HISTORY).get_child_count() > before else 'UNKNOWN'
+        except Exception:
+            if started:
+                return 'UNKNOWN'
+            self.verify(cfg, account, text).set_text_contents('')
+            return 'REJECTED'
+
+
+if __name__ == '__main__':
+    # Read-only witnessing aid. The operator must check both IDs visually, not auto-authorize these facts.
+    import json, sys
+    desktop = Desktop()
+    facts = {'senderPin': desktop.sender_pin()}
+    if len(sys.argv) == 2:
+        facts.update(desktop.candidate(sys.argv[1])[1])
+    print(json.dumps(facts))
