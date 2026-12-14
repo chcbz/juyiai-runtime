@@ -2,7 +2,7 @@
 name: tool-maker
 description: 在密议中创建、预览、修改、发布或下架用户自己的聚义工具。默认只保存草稿；区分仅凭码和首页可见，不处理付款。
 metadata:
-  version: "1.5.0"
+  version: "1.6.0"
 ---
 # 工具制作
 
@@ -30,3 +30,9 @@ metadata:
 若本次 capabilities 明确含 `codeBundle.version=1`，可用 `operation:code` 生成真实前端代码，实现页面交互。文档包含 title、description、operation、files；files 正好包含 `index.html`、`style.css`、`main.js` 三个 UTF-8 文本（总计不超过 32768 字节）。HTML 写页面主体，CSS 与 JS 分别写入对应文件，宿主负责加载；不引用外部脚本、样式或网络。`operation:code` 仅本地运行。若 `taskCapabilities` 包含所需能力，事项工具使用 `operation:task`、原有固定价格及执行字段，并加同格式 files。由工具 HTML 自行绘制办理按钮、价格提示、进度及结果。按钮的真实 click 处理函数内，在任何 await 之前调用 `juyi.tasks.submit({text})`，即按固定价格提交一次；宿主不会再画按钮或要求二次确认。禁用重复点击；不要在加载、输入、恢复、watch 或计时器中提交。匿名用户授权返回后需重新点击；`juyi.tasks.watch(callback)` 监听当前事项也能恢复已接单页面，回调收到 `{status,outputs}`，其中 ready 后可取 `outputId`、`mime`。`juyi.outputs.readPreview(outputId)` 返回可预览图片 Blob，自行展示并释放 object URL；`juyi.outputs.download(outputId)` 从作者下载按钮的真实 click 中调用，走宿主原生下载能力。不可把 submit 成功当成交付完成、不收集账号令牌、不假装选择资料。保存草稿不等于上线。
 
 需要选材时仅在契约允许且运行时提供 `juyi.materials.pick` 时，由作者页面的选材按钮在真实 click 中调用 `juyi.materials.pick({text})` 打开受控选择器，text 为当前输入。工具不读取文件字节、身份或令牌。宿主将所选固定版本绑定到事项；没有该能力则如实提示。
+
+### 事项提交失败与原地重试（不用于 schedules）
+- `submit` 和 `retryOriginal` 复用同一成功与异常处理，均须在用户真实点击中同步调用并防连点。成功等待 watch，不能当成已经交付。按钮不写费用。异常停止动画，保留输入、已选资料及预览。
+- 只有 `e.outcome==='NOT_CREATED' && e.retryMode==='NEW_REQUEST'` 时恢复编辑和提交按钮。`TOOL_QUEUE_BUSY` 宿主底栏已提示；其他明确拒绝展示 `e.message`。版本变更不自动改用新价格，提示核对。
+- `e.retryMode==='SAME_REQUEST'` 或 watch 恢复 `{status:'idle',retryMode:'SAME_REQUEST'}`：锁定选材和输入，提示重试可能完成下单，将原按钮改为“重试原请求”。此为 tasks.submit 的可选恢复能力，先检测 `typeof juyi.tasks.retryOriginal==='function'`。在点击内直接 `const request = retrying ? juyi.tasks.retryOriginal() : juyi.tasks.submit({text})`；无需重新构造参数、上传或传递幂等键。不可自动调用，不允许用新请求替代；新一轮清理重试状态。
+- 未识别的异常、版本不符或缺少恢复能力：保持锁定，提示核对原事项；不按错误文字猜测，不能展示虚假成功。检查正常、繁忙、断线、刷新、连续点击、重试后验收和下载。
