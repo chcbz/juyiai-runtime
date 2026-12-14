@@ -1,6 +1,7 @@
 /** Owner-side message delivery. Never mount desktop sessions or the local socket in an execution. */
 import { lstatSync, realpathSync } from 'node:fs'
 import { dirname, isAbsolute, resolve } from 'node:path'
+import { submitSmtp } from './native-smtp.mjs'
 import { request } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { readNativeSkillSubjectConfig } from './native-skill-config.mjs'
@@ -20,11 +21,15 @@ const terminal = new Set(['ACCEPTED','UNKNOWN','REJECTED','EXPIRED','UNCONFIGURE
 
 // Host-only subject configuration. Neither the sender nor the socket can be selected by the model.
 function settings(config, pin) {
+  const smtp=config && Object.hasOwn(config,'smtpFile'), desktop=config && Object.hasOwn(config,'socket')
+  const fields=['channels','installationId','packageSha256',...(desktop?['socket']:[]),...(smtp?['smtpFile']:[])].sort().join(',')
   if (!pin || pin.skillKey !== key || pin.skillVersion !== version || !skillId(pin.skillInstallationId)
       || !skillSha(pin.packageSha256) || pin.manifestSha256 != null || !config
-      || !exact(config,'channels,installationId,packageSha256,socket') || config.installationId !== pin.skillInstallationId
-      || config.packageSha256 !== pin.packageSha256 || !text(config.socket,104) || !isAbsolute(config.socket)
-      || resolve(config.socket) !== config.socket || !config.channels || !Object.keys(config.channels).length
+      || !exact(config,fields) || config.installationId !== pin.skillInstallationId
+      || config.packageSha256 !== pin.packageSha256 || !config.channels || !Object.keys(config.channels).length
+      || (smtp && (!config.channels.EMAIL || !text(config.smtpFile,4096) || !isAbsolute(config.smtpFile) || resolve(config.smtpFile)!==config.smtpFile))
+      || (!desktop && (!smtp || config.channels.WECHAT))
+      || (desktop && (!text(config.socket,104) || !isAbsolute(config.socket) || resolve(config.socket)!==config.socket))
       || Object.entries(config.channels).some(([k,v]) => !channels.has(k) || !valid(k,v))) fail('NATIVE_MESSAGE_UNCONFIGURED')
   return config
 }
@@ -65,6 +70,7 @@ export async function sendLocalMessage(config,delivery,current,signal) {
   if(remaining<=0)return 'EXPIRED'
   const timeout=AbortSignal.timeout(Math.min(remaining,20000))
   const stop=signal?AbortSignal.any([signal,timeout]):timeout
+  if(channel==='EMAIL' && config.smtpFile)return submitSmtp(config.smtpFile,sender,delivery,current,stop)
   const binding={operation,channel,sender,account,expiresAt,requireFriend:channel==='WECHAT'}
   let started=false
   try {

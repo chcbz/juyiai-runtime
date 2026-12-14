@@ -77,3 +77,76 @@ test('reject unbound configuration, task invocation, and broad HTTP access',()=>
   const doc=readFileSync(new URL('../../skills/message-send/SKILL.md',import.meta.url),'utf8');assert.match(doc,/2\.0\.0/);assert.doesNotMatch(doc,/SMS|scripts\//)
   assert.equal(existsSync(new URL('../../skills/message-send/scripts/send.py',import.meta.url)),false)
 })
+
+import tls from 'node:tls'
+import {execFileSync} from 'node:child_process'
+import {createInterface} from 'node:readline'
+
+test('SMTP host credential is mandatory, exact, and never falls back to a desktop or local MTA',async t=>{
+  const smtpFile=join(dir(t),'smtp.json'),channels={EMAIL:'me@example.org'},config={...settings,channels,smtpFile}
+  const credential={host:'smtp.example.org',sender:channels.EMAIL,password:'fixture'}
+  const send=()=>sendLocalMessage(config,delivery('EMAIL'),()=>true)
+  t.mock.method(tls,'connect',()=>{throw Error('unexpected connect')})
+  assert.equal(await send(),'UNCONFIGURED')
+  writeFileSync(smtpFile,JSON.stringify(credential),{mode:0o644});chmodSync(smtpFile,0o644)
+  assert.equal(await send(),'UNCONFIGURED');chmodSync(smtpFile,0o600)
+  writeFileSync(smtpFile,JSON.stringify({...credential,sender:'wrong@example.org'}))
+  assert.equal(await send(),'UNCONFIGURED')
+  assert.equal(await sendLocalMessage(config,{...delivery('EMAIL'),account:'a@example.org\r\nBCC:x@example.org'},()=>true),'REJECTED')
+  assert.equal(tls.connect.mock.callCount(),0)
+  assert.throws(()=>createMessageDevice({pin,readConfig:()=>({...config,channels:settings.channels})}),/UNCONFIGURED/)
+})
+
+test('SMTP over verified TLS: pinned sender, one recipient, MIME safety and final reply semantics',async t=>{
+  const root=dir(t),smtpFile=join(root,'private.json'),sender='me@example.org',host='smtp.example.org'
+  const config={...settings,channels:{EMAIL:sender},smtpFile}
+  const credential=JSON.stringify({host,sender,password:'test-only'})
+  writeFileSync(smtpFile,credential,{mode:0o600})
+  execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-keyout','key','-out','cert','-subj','/CN='+host,'-addext','subjectAltName=DNS:'+host,'-days','1'],{cwd:root,stdio:'ignore'})
+  const cert=readFileSync(join(root,'cert')),key=readFileSync(join(root,'key'))
+  let mode,authorized=true
+  const attempts=[]
+  const server=tls.createServer({cert,key},socket=>{
+    const received=[];attempts.push(received);socket.on('error',()=>{})
+    socket.write('220 fixture ready\r\n')
+    createInterface({input:socket,crlfDelay:Infinity}).on('line',line=>{
+      received.push(line)
+      if(line.startsWith('EHLO ')) {socket.write('250-fixture\r\n250-AUTH PLA');socket.write('IN LOGIN\r\n250 SIZE 123456\r\n')}
+      else if(line.startsWith('AUTH '))socket.write(mode==='auth'?'535 denied\r\n':'235 ok\r\n')
+      else if(line.startsWith('MAIL ') || line.startsWith('RCPT '))socket.write('250 ok\r\n')
+      else if(line==='DATA'){
+        if(mode==='expired')authorized=false
+        if(mode==='rotated')writeFileSync(smtpFile,credential.replace('test-only','rotated'))
+        socket.write('354 go\r\n')
+      } else if(line==='.') {
+        if(mode==='lost')socket.destroy()
+        else socket.write(mode==='denied'?'550 rejected\r\n':'250 queued\r\n')
+      }
+    })
+  })
+  server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>server.close())
+  const connect=tls.connect
+  t.mock.method(tls,'connect',opts=>connect({...opts,host:'127.0.0.1',port:server.address().port,...(mode==='untrusted'?{}:{ca:cert})}))
+  const posts=[]
+  const device=createMessageDevice({pin,readConfig:()=>config,active:()=>true,origin,nativeFetch:transport('EMAIL',posts)})
+  assert.deepEqual(device.enabled,['EMAIL'])
+  assert.equal((await device.deliver()).status,'ACCEPTED');assert.equal(posts[1].status,'ACCEPTED')
+  const opts=tls.connect.mock.calls[0].arguments[0]
+  assert.equal(opts.host,host);assert.equal(opts.servername,host);assert.equal(opts.port,465);assert.equal(opts.rejectUnauthorized,true)
+  const lines=attempts[0]
+  assert.equal(lines[1],'AUTH PLAIN '+Buffer.from(`\0${sender}\0test-only`).toString('base64'))
+  assert.deepEqual(lines.slice(2,5),[`MAIL FROM:<${sender}>`,'RCPT TO:<home@example.org>','DATA'])
+  assert.ok(lines.includes(`From: <${sender}>`));assert.ok(lines.includes(`Subject: =?UTF-8?B?${Buffer.from(args.title).toString('base64')}?=`))
+  assert.equal(Buffer.from(lines.slice(lines.indexOf('')+1,-1).join(''),'base64').toString(),args.content)
+  for(const [scenario,status] of [['lost','UNKNOWN'],['denied','REJECTED'],['auth','REJECTED'],['expired','REJECTED'],['rotated','REJECTED'],['untrusted','REJECTED']]){
+    mode=scenario;authorized=true;writeFileSync(smtpFile,credential)
+    const count=attempts.length
+    assert.equal(await sendLocalMessage(config,{...delivery('EMAIL'),content:'hello\n.\nRCPT TO:<other@example.org>',title:'邮件'.repeat(60)},()=>authorized),status,mode)
+    if(mode==='untrusted'){assert.equal(attempts.length,count);continue}
+    assert.equal(attempts.length,count+1)
+    const sent=attempts.at(-1)
+    assert.equal(sent.filter(line=>line==='.').length,['lost','denied'].includes(mode)?1:0)
+    assert.ok(!sent.some(line=>line.includes('other@example.org')))
+    if(mode==='auth')assert.equal(sent.length,2)
+  }
+})
