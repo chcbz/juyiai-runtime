@@ -627,3 +627,15 @@ busy eligible queue head once; this orders notifications, not execution grants.
 `native-slot-pressure` reports local queued/wake transitions, occupied slots,
 waiting lanes, skipped reads and elapsed wait to notification (not order latency).
 It does not count API backlog or enforce per-user limits. No payload is queued.
+
+### Separate native context and compute budgets (1.3.126)
+
+Supersedes 1.3.124's shared limit: per Runtime process, up to eight native
+contexts overall, at most four Agent and five program contexts. One lane can
+use both classes; the same task/conversation still serializes. Discovery is
+coalesced only when neither class fits. This does not limit individual model
+requests or count other processes. A separate FIFO admits three offline
+sandbox runs at once, after input materialization and before result storage.
+Queued runs retain their lease renewal and leave no program-start journal.
+Cancellation removes a waiter; an active permit is returned after child close
+and cleanup. `native-compute-wake` emits only wait time and queue depth.

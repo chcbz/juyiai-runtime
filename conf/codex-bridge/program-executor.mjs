@@ -102,14 +102,55 @@ export async function executeOffline({ store, command, inputs, signal, checkActi
   }
 }
 
+// A process-wide FIFO. The admission layer already bounds the number of callers.
+// Hand off directly: a newly arriving task cannot steal a released permit.
+export class ComputePool {
+  #free
+  #queue = new Set()
+  constructor(limit) {
+    if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError('compute limit')
+    this.#free = limit
+  }
+  async run(signal, work) {
+    signal?.throwIfAborted()
+    if (this.#free) this.#free--
+    else await new Promise((resolve, reject) => {
+      const start = performance.now()
+      const abort = () => { this.#queue.delete(grant); reject(signal.reason) }
+      const grant = () => {
+        signal?.removeEventListener('abort', abort)
+        resolve()
+        try { console.info(JSON.stringify({ event: 'native-compute-wake', waiting: this.#queue.size,
+          waitMs: Math.round(performance.now() - start) })) } catch {}
+      }
+      this.#queue.add(grant)
+      signal?.addEventListener('abort', abort, { once: true })
+    })
+    try {
+      signal?.throwIfAborted()
+      return await work()
+    } finally {
+      const next = this.#queue.values().next().value
+      if (next) { this.#queue.delete(next); next() }
+      else this.#free++
+    }
+  }
+}
+
+const hostCompute = new ComputePool(3)
+
 export async function runProgram(request, profile) {
   const { command, store, inputs, checkActive, mayStartTurn, signal } = request
   checkActive()
-  if (!mayStartTurn || command.executionId !== store.command.executionId || command.snapshotDigest !== store.command.snapshotDigest ||
-      store.read('result') || store.read('native-turn') || store.read('native-terminal') ||
-      !store.reserve('program-start', { snapshotDigest: command.snapshotDigest })) throw failure()
+  if (!mayStartTurn || command.executionId !== store.command.executionId || command.snapshotDigest !== store.command.snapshotDigest) throw failure()
   try {
-    const bytes = await executeOffline(request, profile)
+    const bytes = await hostCompute.run(signal, () => {
+      // Lease renewal stays active in the lane. Never journal a queued computation as started.
+      checkActive()
+      if (store.read('result') || store.read('native-turn') || store.read('native-terminal') ||
+          !store.reserve('program-start', { snapshotDigest: command.snapshotDigest })) throw failure()
+      return executeOffline(request, profile)
+    })
     checkActive()
     const mime = command.outputs.mimeTypes[0]
     const extension = { 'application/pdf': 'pdf', 'image/png': 'png', 'text/plain': 'txt', 'text/markdown': 'md', 'application/json': 'json',

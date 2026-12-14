@@ -88,15 +88,22 @@ export function validateCommittedSkillResult(manifest, command, descriptor, phas
 // Shared by the profiles of one unified host process. Queued work remains in the
 // authenticated API inbox; never claim a lease before a slot becomes available.
 export class SkillExecutionSlots {
-  constructor(limit = 5) {
+  constructor(limit = 8, agentLimit = 4, programLimit = 5) {
     this.limit = limit
+    this.agentLimit = agentLimit
+    this.programLimit = programLimit
     this.active = new Set()
     this.agents = new Set()
     this.waiters = new Map()
   }
   available(program) {
-    // Leave one slot for bounded programs. Programs may use the whole pool.
-    return this.active.size < this.limit && (program || this.agents.size < Math.max(1, this.limit - 1))
+    // Contexts span materialization, execution and delivery. CPU permits do not.
+    return this.active.size < this.limit && (program
+      ? this.active.size - this.agents.size < this.programLimit
+      : this.agents.size < this.agentLimit)
+  }
+  canDiscover() {
+    return this.available(true) || this.available(false)
   }
   acquire(program) {
     if (!this.available(program)) return null
@@ -216,11 +223,11 @@ export class SkillConversationLane extends SkillUsageDelivery {
     let admitted = false
     try {
       this.discoveryHasMore = false
-      // A notification is only a hint. When even a program cannot start, keep
+      // A notification is only a hint. When neither class can start, keep
       // a single rediscovery per lane instead of rebuilding an authenticated page.
       // Register synchronously before awaiting usage delivery to avoid lost wakes.
-      if (discover && live && !live.slots.available(true) && live.current()) {
-        live.slots.wait(live, () => live.current() && live.slots.available(true), () => !this.jobs.size, true)
+      if (discover && live && !live.slots.canDiscover() && live.current()) {
+        live.slots.wait(live, () => live.current() && live.slots.canDiscover(), () => !this.jobs.size, true)
         const usageErrors = await this.deliverPendingUsage()
         return { status: 'DEFERRED', processed: 0, deferred: 1, executionErrors: [],
           ...(usageErrors.length ? { usageErrors } : {}) }
@@ -256,7 +263,7 @@ export class SkillConversationLane extends SkillUsageDelivery {
       // A recovery-only pass has no inbox page and cannot supersede its waiter.
       if (live && discover) live.slots.waiters.delete(live.wake)
       const blocked = new Map()
-      const canStart = (scope, program) => !this.busyScopes.has(scope) && this.jobs.size < 5 && live.slots.available(program)
+      const canStart = (scope, program) => !this.busyScopes.has(scope) && live.slots.available(program)
       for (const command of commands.values()) {
         // A command-local UNKNOWN must not starve unrelated work. A changed
         // subject/session or unsafe shared checkpoint tree ends the whole poll.

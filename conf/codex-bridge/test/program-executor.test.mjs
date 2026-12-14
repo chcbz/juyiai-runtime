@@ -71,3 +71,38 @@ test('invalid stdout or lease loss cannot publish a result or restart a program'
     await assert.rejects(runProgram({ ...request, checkActive() {} }, profile), /NATIVE_EXECUTION_TURN_FAILED/)
   }
 })
+
+test('compute permits: FIFO, abort while queued, failure and reuse', async () => {
+  const { ComputePool } = await import('../program-executor.mjs')
+  const pool = new ComputePool(1), stop = new AbortController(), order = []
+  let release
+  const running = pool.run(null, () => new Promise(resolve => { release = resolve }))
+  const cancelled = pool.run(stop.signal, () => assert.fail('cancelled task started'))
+  const failed = pool.run(null, () => { order.push(1); throw Error('failed') })
+  const final = pool.run(null, () => order.push(2))
+  stop.abort(); await assert.rejects(cancelled, { name: 'AbortError' })
+  assert.deepEqual(order, []); release(); await running; await assert.rejects(failed, /failed/); await final
+  await pool.run(null, () => order.push(3)); assert.deepEqual(order, [1, 2, 3])
+})
+
+test('aborting during compute handoff cannot consume the next permit', async () => {
+  const { ComputePool } = await import('../program-executor.mjs')
+  const pool = new ComputePool(1), stop = new AbortController()
+  const first = pool.run(null, () => undefined)
+  const next = pool.run(stop.signal, () => assert.fail('lost lease started'))
+  queueMicrotask(() => stop.abort())
+  await first; await assert.rejects(next, { name: 'AbortError' })
+  assert.equal(await pool.run(null, () => 42), 42)
+})
+
+test('queued sandbox cancellation does not journal a start; releasing all permits permits a fresh run', async t => {
+  const profile = { nativeToolchain: measureMinimalNativeExecutionToolchain({nodeBin:process.execPath}), bwrap:bwrapIdentity('/usr/bin/bwrap') }
+  const requests = Array.from({length:4}, () => fixture(t, 'console.log("ok")'))
+  const running = requests.slice(0,3).map(req => runProgram(req, profile))
+  const stop = new AbortController(), last = requests[3]
+  const pending = runProgram({...last, signal:stop.signal}, profile)
+  assert.equal(last.store.read('program-start'), null)
+  stop.abort(); await assert.rejects(pending, { code:'SKILL_LEASE_UNCERTAIN' })
+  await Promise.all(running); assert.equal(last.store.read('program-start'), null)
+  await runProgram(last, profile); assert(last.store.loadResult())
+})

@@ -1054,3 +1054,23 @@ test('release while delivering usage is not lost; recovery-only polls do not era
   await lane.poll({ live }); await lane.poll({ live, discover: false })
   assert.equal(wakes, 1); assert.equal(lane.unknownRetries.size, 1)
 })
+
+test('program saturation does not hide Agent work on the same lane; mixed contexts remain bounded', async t => {
+  const { SkillExecutionSlots } = await import('../skill-conversation.mjs')
+  const slots = new SkillExecutionSlots(), { lane, c } = fixture(t), gates = new Map()
+  const commands = Array.from({ length: 10 }, (_, i) => ({ ...c, executionId: 'mix'+i, scope: { ...c.scope, taskId: 'scope'+i } }))
+  const queue = commands.slice(0, 6).map(scheduledProgram)
+  lane.request = async () => ({ items: queue.map(wireCommand) })
+  lane.process = cmd => new Promise(resolve => gates.set(cmd.executionId, resolve))
+  let wakes = 0
+  const live = { slots, current: () => true, wake: () => wakes++, settled() {}, onError: assert.fail }
+  assert.equal((await lane.poll({ live })).processed, 5)
+  queue.push(...commands.slice(6))
+  assert.equal((await lane.poll({ live })).processed, 3)
+  assert.equal(slots.active.size, 8); assert.equal(slots.agents.size, 3)
+  assert(!gates.has('mix5')); assert(!gates.has('mix9'))
+  gates.get('mix0')(); await lane.jobs.get('mix0'); assert.equal(wakes, 1)
+  queue.shift(); await lane.poll({ live }); assert(gates.has('mix5'))
+  for (const finish of gates.values()) finish()
+  await Promise.all(lane.jobs.values()); assert.equal(slots.active.size, 0)
+})
