@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, readFileSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -71,8 +71,51 @@ for(const mode of ['accepted','lost'])test(`scheduled WeChat take → local driv
     const status=mode==='accepted'?'ACCEPTED':'UNKNOWN'
     assert.equal(receipt.status,status);assert.equal(posts[0].operation,null)
     assert.deepEqual(posts[1],{operation:ticket.operation,claim:'claim',status})
-    await stop();stop=null;stop=await start(root,mode)
+    await stop();stop=null
+    // Only the private test socket is recreated. Keep the durable operations ledger.
+    unlinkSync(join(root,'s'));stop=await start(root,mode)
     assert.notEqual(await sendLocalMessage(config,ticket,()=>true),'ACCEPTED')
     assert.equal(readFileSync(join(root,'calls'),'utf8'),'1')
   } finally {if(stop)await stop();rmSync(root,{recursive:true,force:true})}
+})
+
+test('desktop submission refuses changed session, different title, stale draft, expired operation and ambiguous client state',async()=>{
+  const code=`
+import sys
+sys.path.insert(0,sys.argv[1])
+import desktop as d
+d.time.sleep=lambda _:None
+class Control:
+    def __init__(self,label):self.value=label
+    def get_name(self):return self.value
+    def get_role_name(self):return 'push button' if self.value=='发送' else 'text'
+    def get_text(self,*_):return self.value
+    def set_text_contents(self,s):self.value=s;return True
+    def grab_focus(self):return True
+    def get_child_count(self):return 1
+class Driver(d.Desktop):
+    def __init__(self):
+        self.controls={d.TITLE:Control('single'),d.SEND:Control('发送'),d.EDITOR:Control(''),d.HISTORY:Control('')}
+        self.app=Control('');self.clicks=0
+    def at(self,k):return self.controls[k]
+    def sender_pin(self):return 'session'
+    def rect(self,b):return (988,722,48,24)
+    def click(self,b):
+        d.check(b is self.at(d.SEND))
+        self.clicks+=1
+        self.at(d.EDITOR).value=''
+cfg={'senderPin':'session','friends':{'friend':{'title':d.digest(b'single')}}}
+for case in ('session','title','draft','expired','uncertain'):
+    ui=Driver()
+    if case=='session':ui.sender_pin=lambda:'other'
+    if case=='title':ui.at(d.TITLE).value='group'
+    if case=='draft':ui.at(d.EDITOR).value='existing'
+    try:result=ui.submit(cfg,'friend','report',lambda:case!='expired')
+    except ValueError:result='REJECTED'
+    d.check(ui.clicks==int(case=='uncertain'))
+    d.check(result==('UNKNOWN' if case=='uncertain' else 'REJECTED'))
+    d.check(ui.at(d.EDITOR).value==('existing' if case=='draft' else ''))
+`
+  const child=spawn('python3',['-IB','-c',code,path],{stdio:['ignore','ignore','inherit']})
+  assert.equal((await once(child,'exit'))[0],0)
 })
