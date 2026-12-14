@@ -105,13 +105,40 @@ export class SkillExecutionSlots {
     if (!program) this.agents.add(token)
     return token
   }
+  wait(live, eligible, idle, suppressed = false) {
+    const prior = this.waiters.get(live.wake)
+    const entry = prior ?? { since: performance.now(), suppressed: 0, yielded: false }
+    entry.eligible = eligible
+    entry.idle = idle
+    if (suppressed) entry.suppressed++
+    this.waiters.set(live.wake, entry)
+    if (!prior) this.pressure('queued', entry)
+  }
+  pressure(phase, entry) {
+    // Local queue signals only: never log commands, identities or user content.
+    try { console.info(JSON.stringify({ event: 'native-slot-pressure', phase,
+      active: this.active.size, agents: this.agents.size, waitingLanes: this.waiters.size,
+      coalesced: entry.suppressed, waitMs: Math.round(performance.now() - entry.since) })) } catch {}
+  }
   wakeOne() {
-    for (const [wake, eligible] of this.waiters) {
-      if (!eligible()) continue
-      this.waiters.delete(wake)
-      wake()
-      return
+    if (this.active.size >= this.limit) return
+    let selected
+    for (const [wake, entry] of this.waiters) {
+      if (!entry.eligible()) continue
+      // Give an idle lane a turn ahead of a busy one, at most once per FIFO head.
+      if (!selected) {
+        selected = { wake, entry }
+        if (entry.yielded || entry.idle()) break
+      } else if (entry.idle()) {
+        selected.entry.yielded = true
+        selected = { wake, entry }
+        break
+      }
     }
+    if (!selected) return
+    this.waiters.delete(selected.wake)
+    this.pressure('wake', selected.entry)
+    selected.wake()
   }
   release(token) {
     if (!this.active.delete(token)) return
@@ -189,6 +216,15 @@ export class SkillConversationLane extends SkillUsageDelivery {
     let admitted = false
     try {
       this.discoveryHasMore = false
+      // A notification is only a hint. When even a program cannot start, keep
+      // a single rediscovery per lane instead of rebuilding an authenticated page.
+      // Register synchronously before awaiting usage delivery to avoid lost wakes.
+      if (discover && live && !live.slots.available(true) && live.current()) {
+        live.slots.wait(live, () => live.current() && live.slots.available(true), () => !this.jobs.size, true)
+        const usageErrors = await this.deliverPendingUsage()
+        return { status: 'DEFERRED', processed: 0, deferred: 1, executionErrors: [],
+          ...(usageErrors.length ? { usageErrors } : {}) }
+      }
       const requestedAtMs = Date.now(), started = performance.now()
       const page = discover ? await this.request(`${BASE}/commands`, 'GET') : { items: [] }
       const returnedAtMs = Date.now(), requestMs = performance.now() - started
@@ -213,7 +249,7 @@ export class SkillConversationLane extends SkillUsageDelivery {
         }
       }
       // Scheduling only: never an execution admission or a terminal failure.
-      for (const id of this.unknownRetries.keys()) if (!commands.has(id) && !this.jobs.has(id)) this.unknownRetries.delete(id)
+      if (discover) for (const id of this.unknownRetries.keys()) if (!commands.has(id) && !this.jobs.has(id)) this.unknownRetries.delete(id)
       let deferred = 0
       let processed = 0
       const executionErrors = [...(this.pendingCommandErrors || []).map(({ executionId, error }) => ({ executionId, code: error.code })), ...inboxErrors], proof = JSON.stringify(this.headers())
@@ -233,11 +269,11 @@ export class SkillConversationLane extends SkillUsageDelivery {
         if (live && !canStart(scopeKey, program)) {
           // Only retain scheduling keys, never a lease or executable payload.
           blocked.set(scopeKey, program || blocked.get(scopeKey) === true)
-          if (!live.slots.waiters.has(live.wake)) live.slots.waiters.set(live.wake, () => {
+          if (live.current() && !live.slots.waiters.has(live.wake)) live.slots.wait(live, () => {
             if (!live.current()) return false
             for (const [scope, fixed] of blocked) if (canStart(scope, fixed)) return true
             return false
-          })
+          }, () => !this.jobs.size)
           deferred++; continue
         }
         const execute = async () => {

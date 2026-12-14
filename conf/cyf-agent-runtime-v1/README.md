@@ -618,3 +618,12 @@ five. This is not a per-user quota or a CPU/memory guarantee. A completion
 notifies one eligible inbox, never leases a waiting command. Repeated uncertain
 input reads use per-execution jittered backoff (3 to 30 seconds). No business
 result or fee is inferred from a local scheduling decision.
+
+### Saturated inboxes (1.3.125)
+
+When all slots are in use, coalesce discovery hints into one waiter per lane.
+Usage and local recovery remain independent. An idle Agent lane can bypass a
+busy eligible queue head once; this orders notifications, not execution grants.
+`native-slot-pressure` reports local queued/wake transitions, occupied slots,
+waiting lanes, skipped reads and elapsed wait to notification (not order latency).
+It does not count API backlog or enforce per-user limits. No payload is queued.

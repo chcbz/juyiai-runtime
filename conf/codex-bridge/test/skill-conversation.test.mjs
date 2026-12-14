@@ -919,8 +919,8 @@ test('slot scheduler: one release wakes one eligible lane; an empty page passes 
   const slots = new SkillExecutionSlots(1), token = slots.acquire(false), events = []
   const { lane } = fixture(t)
   const live = { slots, current: () => true, wake: () => events.push(1) }
-  slots.waiters.set(live.wake, () => true)
-  slots.waiters.set(() => events.push(2), () => true)
+  slots.wait(live, () => true, () => true)
+  slots.wait({ wake: () => events.push(2) }, () => true, () => true)
   slots.release(token); slots.release(token); assert.deepEqual(events, [1])
   lane.request = async () => ({ items: [] })
   await lane.poll({live}); assert.deepEqual(events, [1,2])
@@ -1015,4 +1015,42 @@ test('lease loss while receiving inputs cannot return a sparse successful snapsh
   }
   await assert.rejects(f.run(), /SKILL_LEASE_UNCERTAIN/)
   assert.deepEqual(readdirSync(resolve(f.store.directory, 'inputs')), [])
+})
+
+test('full host coalesces a burst, delivers usage and rediscovers without a lease', async t => {
+  const { SkillExecutionSlots } = await import('../skill-conversation.mjs')
+  const slots = new SkillExecutionSlots(1), token = slots.acquire(true), { lane } = fixture(t)
+  let reads = 0, usage = 0, wakes = 0
+  const live = { slots, current: () => true, wake: () => wakes++ }
+  lane.request = async () => { reads++; return { items: [] } }
+  lane.deliverPendingUsage = async () => { usage++; return [] }
+  for (let i = 0; i < 100; i++) assert.equal((await lane.poll({ live })).status, 'DEFERRED')
+  assert.equal(reads, 0); assert.equal(usage, 100); assert.equal(slots.waiters.size, 1)
+  assert.equal(slots.waiters.get(live.wake).suppressed, 100)
+  slots.release(token); assert.equal(wakes, 1)
+  await lane.poll({ live }); assert.equal(reads, 1); assert.equal(slots.waiters.size, 0)
+})
+
+test('an idle lane can bypass the eligible FIFO head only once even after duplicate notifications', async () => {
+  const { SkillExecutionSlots } = await import('../skill-conversation.mjs')
+  const slots = new SkillExecutionSlots(), events = []
+  const add = (name, idle) => {
+    const live = { wake: () => events.push(name) }
+    const queue = () => slots.wait(live, () => true, () => idle)
+    queue(); return queue
+  }
+  const repeat = add('busy', false); add('idle1', true); add('idle2', true)
+  slots.wakeOne(); repeat(); slots.wakeOne(); slots.wakeOne()
+  assert.deepEqual(events, ['idle1','busy','idle2'])
+})
+
+test('release while delivering usage is not lost; recovery-only polls do not erase inbox retry state', async t => {
+  const { SkillExecutionSlots } = await import('../skill-conversation.mjs')
+  const slots = new SkillExecutionSlots(1), token = slots.acquire(true), { lane } = fixture(t)
+  let wakes = 0
+  const live = { slots, current: () => true, wake: () => wakes++ }
+  lane.deliverPendingUsage = async () => { slots.release(token); return [] }
+  lane.unknownRetries.set('pending', { nextAt: Infinity })
+  await lane.poll({ live }); await lane.poll({ live, discover: false })
+  assert.equal(wakes, 1); assert.equal(lane.unknownRetries.size, 1)
 })
