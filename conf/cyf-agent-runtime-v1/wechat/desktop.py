@@ -98,16 +98,37 @@ class Desktop:
         start = (self.proc/'stat').read_text().split()[21]
         return digest(f'{boot}:{self.proc.name}:{start}:{self.pixels(198,151,32,32)}'.encode())
 
+    def overlays(self):
+        # Qt retains dismissed dialogs in AT-SPI. Ignore only hidden zero-size
+        # fillers; any visible, partially hidden or unknown overlay still counts.
+        count = self.app.get_child_count()
+        check(1 <= count <= 16)
+        windows = []
+        for i in range(1, count):
+            item = self.app.get_child_at_index(i)
+            check(item is not None)
+            states = item.get_state_set()
+            if (item.get_role_name() == 'filler' and self.rect(item) == (0, 0, 0, 0)
+                    and not states.contains(self.spi.StateType.VISIBLE)
+                    and not states.contains(self.spi.StateType.SHOWING)):
+                continue
+            windows.append(str(i))
+        check(self.app.get_child_count() == count)
+        return windows
+
     def candidate(self, account):
         check(re.fullmatch('[a-zA-Z0-9_-]{1,20}', account))
-        check(self.app.get_child_count() == 2 and self.at(SEARCH).get_text(0, -1) == account)
-        items = self.at('1.0.1')
+        windows = self.overlays()
+        check(len(windows) == 1 and self.at(SEARCH).get_text(0, -1) == account)
+        popup = windows[0]
+        check(self.rect(self.at(popup)) == (247, 184, 320, 420))
+        items = self.at(popup + '.0.1')
         check(items.get_role_name() == 'list' and items.get_child_count() >= 2)
-        check(self.at('1.0.1.0').get_name() == '联系人')
+        check(self.at(popup + '.0.1.0').get_name() == '联系人')
         if items.get_child_count() > 2:
-            following = self.at('1.0.1.2')
+            following = self.at(popup + '.0.1.2')
             check(self.rect(following)[3] == 32 and following.get_name() in ('群聊', '聊天记录', '搜索网络', '公众号', '网络搜索'))
-        row = self.at('1.0.1.1')
+        row = self.at(popup + '.0.1.1')
         check(row.get_role_name() == 'list item' and self.rect(row) == (247, 216, 320, 64) and row.get_name())
         return row, {'title': digest(row.get_name().encode()), 'badge': self.pixels(320, 258, 240, 30)}
 
@@ -130,14 +151,14 @@ class Desktop:
             x11.XCloseDisplay(display)
 
     def verify(self, cfg, account, value):
-        check(self.sender_pin() == cfg['senderPin'] and self.app.get_child_count() == 1)
+        check(self.sender_pin() == cfg['senderPin'] and not self.overlays())
         check(digest(self.at(TITLE).get_name().encode()) == cfg['friends'][account]['title'])
         editor = self.at(EDITOR)
         check(editor.get_role_name() == 'text' and editor.get_text(0, -1) == value)
         return editor
 
     def select(self, cfg, account, deadline):
-        check(self.sender_pin() == cfg['senderPin'] and self.app.get_child_count() == 1)
+        check(self.sender_pin() == cfg['senderPin'] and not self.overlays())
         search = self.at(SEARCH)
         check(search.get_role_name() == 'text' and search.get_name() in ('搜索','Search') and search.get_character_count() == 0)
         check(search.grab_focus() and search.set_text_contents(account))

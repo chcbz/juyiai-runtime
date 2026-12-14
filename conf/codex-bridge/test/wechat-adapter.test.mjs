@@ -107,6 +107,23 @@ class Driver(d.Desktop):
         d.check(b is self.at(d.SEND))
         self.clicks+=1
         self.at(d.EDITOR).value=''
+class Overlay(Control):
+    def get_state_set(self):return self
+    def contains(self,k):return k in self.value
+    def get_role_name(self):return 'filler'
+ui=Driver()
+from types import SimpleNamespace as NS
+ui.spi=NS(StateType=NS(VISIBLE=1,SHOWING=2))
+panels=[None,Overlay([]),Overlay([1,2])]
+ui.app.get_child_count=lambda:len(panels)
+ui.app.get_child_at_index=lambda i:panels[i]
+ui.rect=lambda a:(0,0,0,0)
+d.check(ui.overlays()==['2'])
+panels[1].value=[1]
+d.check(ui.overlays()==['1','2'])
+panels[1].value=[]
+ui.rect=lambda a:(1,1,10,10)
+d.check(ui.overlays()==['1','2'])
 cfg={'senderPin':'session','friends':{'friend':{'title':d.digest(b'single')}}}
 for case in ('session','title','draft','expired','uncertain'):
     ui=Driver()
