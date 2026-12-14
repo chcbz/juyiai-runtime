@@ -888,6 +888,56 @@ test('legacy intent: only correlated absence under a newer fence settles; never 
   code='DOMAIN_RECEIPT_NOT_FOUND';assert.equal((await new SkillConversationLane(options).poll()).processed,1);assert.equal(commits,0);assert.deepEqual(store.read(key),{settled:true,outcome:'NOT_COMMITTED',observedVersion:'2'})
 })
 
+function scheduledProgram(c) {
+  const skill = { key: 'guide', version: '1.0.0', packageSha256: 'b'.repeat(64), manifestSha256: null }
+  const executionBinding = { executionId: c.executionId, scopeSha256: skillDigest(c.scope), grantRevision: '1', agentId: 'agent1', skillKey: skill.key,
+    skillInstallationId: 'installation1', productVersionId: 'product1', skillVersion: skill.version, packageSha256: skill.packageSha256,
+    manifestSha256: null, approvedPermissionsSha256: 'c'.repeat(64) }
+  return { ...c, toolPolicyRef: 'NATIVE_PROGRAM_V1', skills: [{ skill, executionBinding }],
+    outputs: { ...c.outputs, dataSchema: null, artifactsRequired: true } }
+}
+
+test('slot scheduler: four agent executions leave capacity for a program behind a blocked agent', async t => {
+  const { SkillExecutionSlots } = await import('../skill-conversation.mjs')
+  const slots = new SkillExecutionSlots(), { lane, c } = fixture(t), started = [], gates = []
+  const commands = Array.from({ length: 6 }, (_, i) => ({ ...c, executionId: 'e'+i, scope: { ...c.scope, taskId: 't'+i } }))
+  commands[5] = scheduledProgram(commands[5])
+  lane.request = async () => ({ items: commands.map(wireCommand) })
+  lane.process = async cmd => { started.push(cmd.executionId); await new Promise(resolve => gates.push(resolve)) }
+  let wakes = 0
+  const live = { slots, current: () => true, wake: () => wakes++, settled() {} }
+  assert.equal((await lane.poll({live})).deferred, 1)
+  assert.deepEqual(started, ['e0','e1','e2','e3','e5'])
+  gates[4](); await lane.jobs.get('e5'); assert.equal(wakes, 0)
+  gates[0](); await lane.jobs.get('e0'); assert.equal(wakes, 1)
+  gates.forEach(release => release()); await Promise.all(lane.jobs.values())
+  assert.equal(slots.active.size, 0); assert.equal(slots.agents.size, 0)
+})
+
+test('slot scheduler: one release wakes one eligible lane; an empty page passes on the wake', async t => {
+  const { SkillExecutionSlots } = await import('../skill-conversation.mjs')
+  const slots = new SkillExecutionSlots(1), token = slots.acquire(false), events = []
+  const { lane } = fixture(t)
+  const live = { slots, current: () => true, wake: () => events.push(1) }
+  slots.waiters.set(live.wake, () => true)
+  slots.waiters.set(() => events.push(2), () => true)
+  slots.release(token); slots.release(token); assert.deepEqual(events, [1])
+  lane.request = async () => ({ items: [] })
+  await lane.poll({live}); assert.deepEqual(events, [1,2])
+})
+
+test('uncertain input retries back off per execution and reset after success', async t => {
+  const { lane, c } = fixture(t); let now = 0, attempts = 0
+  lane.now = () => now; lane.random = () => 1
+  lane.request = async () => ({items: [wireCommand(c)]})
+  lane.process = async () => { if (++attempts <= 5) throw Object.assign(new Error(), { code: 'SKILL_INPUT_READ_UNCERTAIN' }) }
+  for (const delay of [3000,6000,12000,24000,30000]) {
+    await partial(lane.poll(), 'SKILL_INPUT_READ_UNCERTAIN')
+    now += delay - 1; assert.equal((await lane.poll()).deferred, 1); now++
+  }
+  assert.equal((await lane.poll()).processed, 1); assert.equal(lane.unknownRetries.size, 0)
+})
+
 test('live skill slots: staggered arrivals share five slots across agents, serialize one task and refill on any completion', async t => {
   const { SkillExecutionSlots } = await import('../skill-conversation.mjs')
   const slots = new SkillExecutionSlots(), gates = new Map(), started = [], errors = []
@@ -900,7 +950,7 @@ test('live skill slots: staggered arrivals share five slots across agents, seria
       queued.splice(queued.findIndex(c => c.executionId === id), 1)
     }
     const live = { slots, current: () => true, wake: () => wakes++, settled() {}, onError: e => errors.push(e), onIssue: e => errors.push(e) }
-    return { push: (i, task = i) => queued.push({ ...c, executionId: prefix+i, scope: { ...c.scope, taskId: prefix+task } }), poll: () => lane.poll({ live }), wakes: () => wakes, lane }
+    return { push: (i, task = i) => queued.push(scheduledProgram({ ...c, executionId: prefix+i, scope: { ...c.scope, taskId: prefix+task } })), poll: () => lane.poll({ live }), wakes: () => wakes, lane }
   }
   const a = setup('A'), b = setup('B'); const finish = async (agent, id) => { const job = agent.lane.jobs.get(id); gates.get(id)(); await job }
   a.push(1); await a.poll(); a.push(7,1)

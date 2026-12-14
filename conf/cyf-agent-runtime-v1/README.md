@@ -609,3 +609,12 @@ execution-private blob store, not a model draft. `program-start` is reserved
 exclusively before spawn. Neither that marker nor a blob is a completed result:
 only the validated `result.json` allows staging/recovery. Upload, commit and
 acceptance use the existing protocol. Model turns keep their artifact journals.
+
+### Shared host admission (1.3.124)
+
+At most five native executions share the process. At most four can be Agent
+executions so a bounded program can still start; programs alone can use all
+five. This is not a per-user quota or a CPU/memory guarantee. A completion
+notifies one eligible inbox, never leases a waiting command. Repeated uncertain
+input reads use per-execution jittered backoff (3 to 30 seconds). No business
+result or fee is inferred from a local scheduling decision.

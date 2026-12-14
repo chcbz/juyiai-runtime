@@ -37,7 +37,7 @@ const resultReceipt = value => {
 }
 // Existing recovery timing, also used for command-local transport/authority/environment
 // failures. Never grant a new execution, rewrite UNKNOWN or expire accepted work.
-const deferredRecoveryCodes = new Set(['SKILL_RESULT_UNKNOWN', 'SKILL_TRANSPORT_UNKNOWN',
+const deferredRecoveryCodes = new Set(['SKILL_RESULT_UNKNOWN', 'SKILL_TRANSPORT_UNKNOWN', 'SKILL_INPUT_READ_UNCERTAIN',
   'SKILL_API_RESPONSE_UNCONFIRMED', 'SKILL_DOMAIN_COMMIT_UNCONFIRMED', 'SKILL_DOMAIN_AWAITING_FENCE', 'TYPED_INSPECTION_ENGINE_STATE_BINDING_CONFLICT',
   'NATIVE_EXECUTION_ADAPTER_BINDING_CONFLICT', 'NATIVE_EXECUTION_RECOVERY_ENVIRONMENT_CHANGED'])
 const engineTerminalCodes = new Set(['NATIVE_EXECUTION_TURN_FAILED', 'NATIVE_EXECUTION_TURN_INTERRUPTED'])
@@ -88,11 +88,35 @@ export function validateCommittedSkillResult(manifest, command, descriptor, phas
 // Shared by the profiles of one unified host process. Queued work remains in the
 // authenticated API inbox; never claim a lease before a slot becomes available.
 export class SkillExecutionSlots {
-  constructor(limit = 5) { this.limit = limit; this.active = new Set(); this.waiters = new Set() }
+  constructor(limit = 5) {
+    this.limit = limit
+    this.active = new Set()
+    this.agents = new Set()
+    this.waiters = new Map()
+  }
+  available(program) {
+    // Leave one slot for bounded programs. Programs may use the whole pool.
+    return this.active.size < this.limit && (program || this.agents.size < Math.max(1, this.limit - 1))
+  }
+  acquire(program) {
+    if (!this.available(program)) return null
+    const token = Symbol()
+    this.active.add(token)
+    if (!program) this.agents.add(token)
+    return token
+  }
+  wakeOne() {
+    for (const [wake, eligible] of this.waiters) {
+      if (!eligible()) continue
+      this.waiters.delete(wake)
+      wake()
+      return
+    }
+  }
   release(token) {
-    this.active.delete(token)
-    const waiting = [...this.waiters]; this.waiters.clear()
-    for (const wake of waiting) wake()
+    if (!this.active.delete(token)) return
+    this.agents.delete(token)
+    this.wakeOne()
   }
 }
 export const hostSkillSlots = new SkillExecutionSlots()
@@ -162,6 +186,7 @@ export class SkillConversationLane extends SkillUsageDelivery {
   async poll({ discover = true, live = null } = {}) {
     if (this.active) return { status: 'BUSY', processed: 0, deferred: 0, executionErrors: [] }
     this.active = true
+    let admitted = false
     try {
       this.discoveryHasMore = false
       const requestedAtMs = Date.now(), started = performance.now()
@@ -192,6 +217,10 @@ export class SkillConversationLane extends SkillUsageDelivery {
       let deferred = 0
       let processed = 0
       const executionErrors = [...(this.pendingCommandErrors || []).map(({ executionId, error }) => ({ executionId, code: error.code })), ...inboxErrors], proof = JSON.stringify(this.headers())
+      // A recovery-only pass has no inbox page and cannot supersede its waiter.
+      if (live && discover) live.slots.waiters.delete(live.wake)
+      const blocked = new Map()
+      const canStart = (scope, program) => !this.busyScopes.has(scope) && this.jobs.size < 5 && live.slots.available(program)
       for (const command of commands.values()) {
         // A command-local UNKNOWN must not starve unrelated work. A changed
         // subject/session or unsafe shared checkpoint tree ends the whole poll.
@@ -200,8 +229,16 @@ export class SkillConversationLane extends SkillUsageDelivery {
         if (retry && this.now() < retry.nextAt) { deferred++; continue }
         const scopeKey = JSON.stringify([command.scope.kind, command.scope.taskId ?? command.scope.conversationId])
         if (live && (!live.current() || this.jobs.has(command.executionId))) continue
-        if (live && (this.busyScopes.has(scopeKey) || live.slots.active.size >= live.slots.limit || this.jobs.size >= 5)) {
-          live.slots.waiters.add(live.wake); deferred++; continue
+        const program = command.toolPolicyRef === NATIVE_PROGRAM_POLICY
+        if (live && !canStart(scopeKey, program)) {
+          // Only retain scheduling keys, never a lease or executable payload.
+          blocked.set(scopeKey, program || blocked.get(scopeKey) === true)
+          if (!live.slots.waiters.has(live.wake)) live.slots.waiters.set(live.wake, () => {
+            if (!live.current()) return false
+            for (const [scope, fixed] of blocked) if (canStart(scope, fixed)) return true
+            return false
+          })
+          deferred++; continue
         }
         const execute = async () => {
           try {
@@ -213,15 +250,19 @@ export class SkillConversationLane extends SkillUsageDelivery {
                 || /^(?:SKILL_SESSION_|SKILL_STORE_|SKILL_SCOPE_|SKILL_LANE_CONFIG_|SKILL_API_ORIGIN_)/.test(code)) throw error
             if (deferredRecoveryCodes.has(code)) {
               const attempt = Math.min((retry?.code === code ? retry.attempt : 0) + 1, 6)
-              // 15s -> 30s -> ... -> 5min, with downward jitter; no deadline.
-              const delay = Math.floor(Math.min(300000, 15000 * 2 ** (attempt - 1)) * (0.8 + 0.2 * this.random()))
+              // Input reads retain the fast first recovery but back off repeated failures.
+              const inputRead = code === 'SKILL_INPUT_READ_UNCERTAIN'
+              const base = inputRead ? 3000 : 15000
+              const delay = Math.floor(Math.min(inputRead ? 30000 : 300000, base * 2 ** (attempt - 1)) * (0.8 + 0.2 * this.random()))
               this.unknownRetries.set(command.executionId, { code, attempt, nextAt: code === 'SKILL_DOMAIN_AWAITING_FENCE' ? Math.max(this.now() + delay, error.expiresAt) : this.now() + delay })
             } else this.unknownRetries.delete(command.executionId)
             return { executionId: command.executionId, code, ...(Number.isInteger(error.status) ? { httpStatus: error.status } : {}) }
           }
         }
         if (live) {
-          const token = Symbol(); live.slots.active.add(token); this.busyScopes.add(scopeKey)
+          const token = live.slots.acquire(program)
+          admitted = true
+          this.busyScopes.add(scopeKey)
           const job = execute().then(issue => { if (issue) live.onIssue(issue) }, live.onError).finally(() => {
             this.jobs.delete(command.executionId); this.busyScopes.delete(scopeKey); live.slots.release(token)
             live.settled()
@@ -237,7 +278,11 @@ export class SkillConversationLane extends SkillUsageDelivery {
       const status = executionErrors.length ? 'PARTIAL' : processed ? 'PROGRESSED' : deferred ? 'DEFERRED' : 'IDLE'
       const usageErrors = await this.deliverPendingUsage()
       return { status, processed, deferred, executionErrors, ...(usageErrors.length ? { usageErrors } : {}) }
-    } finally { this.active = false }
+    } finally {
+      this.active = false
+      // A notified inbox can be empty after cancellation. Pass on spare capacity.
+      if (live && discover && !admitted) live.slots.wakeOne()
+    }
   }
   async process(command) {
     const path = `${BASE}/${command.executionId}/runs/${command.runId}`
