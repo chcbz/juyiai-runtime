@@ -602,3 +602,10 @@ be accelerated by a code-only update. For this upgrade prepare a fresh image
 in the private stage instead of retaining `.sandbox-toolchain` from a donor.
 Check `pythonCaches` in the preparation receipt and validate the image
 before activation. Never add files to a published or hard-linked donor image.
+
+Offline program orders stream up to two authorized inputs at once, still in
+snapshot order. Their only output is bounded stdout; it goes directly to the
+execution-private blob store, not a model draft. `program-start` is reserved
+exclusively before spawn. Neither that marker nor a blob is a completed result:
+only the validated `result.json` allows staging/recovery. Upload, commit and
+acceptance use the existing protocol. Model turns keep their artifact journals.

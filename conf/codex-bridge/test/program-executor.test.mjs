@@ -1,21 +1,21 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { runProgram, executeOffline } from '../program-executor.mjs'
 import { SkillExecutionStore } from '../skill-execution-store.mjs'
-import { NATIVE_PROGRAM_POLICY, parseSkillCommand, skillHash } from '../skill-executor.mjs'
+import { NATIVE_PROGRAM_POLICY, parseSkillCommand, skillDigest, skillHash } from '../skill-executor.mjs'
 import { measureMinimalNativeExecutionToolchain } from '../native-execution-profile.mjs'
 import { bwrapIdentity } from '../isolated-engine-profile.mjs'
 
-function fixture(t, source) {
+function fixture(t, source, mime = 'text/plain') {
   const rootDirectory = mkdtempSync(resolve(tmpdir(), 'offline-'))
   t.after(() => rmSync(rootDirectory, { recursive: true, force: true }))
   const command = { executionProtocolVersion: 6, executionId: 'exec', runId:'run', commandId:'cmd', messageId:'msg',
     scope:{kind:'TASK', taskId:'task', conversationId:'42', conversationGeneration:'1'}, snapshotDigest:'a'.repeat(64),
     toolPolicyRef:NATIVE_PROGRAM_POLICY, instruction:'do not interpret', parameters:{mode:'program',language:'node',entry:'main.mjs',source,text:'测试'},
-    inputRefs:['input'], outputs:{dataSchema:null, mimeTypes:['text/plain'], multiple:true, artifactsRequired:true} }
+    inputRefs:['input'], outputs:{dataSchema:null, mimeTypes:[mime], multiple:true, artifactsRequired:true} }
   const store = new SkillExecutionStore({ rootDirectory, scope:{ agentId:'agent' }, command })
   const path = resolve(store.directory, 'inputs/input'), bytes=Buffer.from('hello')
   writeFileSync(path, bytes, {mode:0o400})
@@ -45,11 +45,29 @@ test('real bwrap, read-only input, no secrets/network, bounded output and native
   const result=await runProgram(request,profile)
   assert.deepEqual(request.store.loadResult(),result)
   const [file]=result.result.artifacts
+  assert.equal(file.outputId, `output_${skillDigest({ threadId: 'cmd', turnId: 'msg', callId: 'program-output' })}`)
+  assert.equal(file.displayName, 'result.txt')
+  assert.deepEqual(readdirSync(resolve(request.store.directory, 'drafts')), [])
+  assert.deepEqual(readdirSync(resolve(request.store.directory, 'outputs')), [file.outputId])
+  assert.equal(request.store.read('native-turn'), null)
   assert.equal(readFileSync(request.store.verifyBlob(file.outputId,file).path,'utf8'),'测试hello')
   await assert.rejects(runProgram(request,profile),/NATIVE_EXECUTION_TURN_FAILED/)
   for(const code of ["process.exit(2)","process.stdout.write(Buffer.alloc(8388609))"]){
     const rejected=fixture(t,code)
     await assert.rejects(runProgram(rejected,profile),/NATIVE_EXECUTION_TURN_FAILED/)
     assert.equal(rejected.store.loadResult(),null)
+  }
+})
+
+test('invalid stdout or lease loss cannot publish a result or restart a program', async t => {
+  const profile = { nativeToolchain: measureMinimalNativeExecutionToolchain({ nodeBin: process.execPath }), bwrap: bwrapIdentity('/usr/bin/bwrap') }
+  for (const invalid of [true, false]) {
+    const request = fixture(t, 'console.log("text")', invalid ? 'application/pdf' : 'text/plain')
+    if (!invalid) request.checkActive = () => {
+      if (readdirSync(resolve(request.store.directory, 'outputs')).length) throw new Error('lease lost')
+    }
+    await assert.rejects(runProgram(request, profile), invalid ? /NATIVE_EXECUTION_TURN_FAILED/ : /lease lost/)
+    assert.equal(request.store.loadResult(), null)
+    await assert.rejects(runProgram({ ...request, checkActive() {} }, profile), /NATIVE_EXECUTION_TURN_FAILED/)
   }
 })

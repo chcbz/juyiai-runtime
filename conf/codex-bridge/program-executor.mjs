@@ -4,8 +4,7 @@ import { closeSync, openSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs
 import { resolve } from 'node:path'
 import { nativeToolchainMountArgs, validateNativeExecutionToolchain } from './native-execution-profile.mjs'
 import { verifyBwrapIdentity } from './isolated-engine-profile.mjs'
-import { NATIVE_PROGRAM_POLICY, skillId } from './skill-executor.mjs'
-import { NativeArtifactSession } from './native-artifact-session.mjs'
+import { NATIVE_PROGRAM_POLICY, skillId, skillDigest, skillHash } from './skill-executor.mjs'
 import { validateNativeOutputSnapshot } from './native-output-format.mjs'
 
 const limit = 8 * 1024 * 1024
@@ -106,8 +105,9 @@ export async function executeOffline({ store, command, inputs, signal, checkActi
 export async function runProgram(request, profile) {
   const { command, store, inputs, checkActive, mayStartTurn, signal } = request
   checkActive()
-  if (!mayStartTurn || store.read('program-start')) throw failure()
-  store.write('program-start', { snapshotDigest: command.snapshotDigest })
+  if (!mayStartTurn || command.executionId !== store.command.executionId || command.snapshotDigest !== store.command.snapshotDigest ||
+      store.read('result') || store.read('native-turn') || store.read('native-terminal') ||
+      !store.reserve('program-start', { snapshotDigest: command.snapshotDigest })) throw failure()
   try {
     const bytes = await executeOffline(request, profile)
     checkActive()
@@ -117,15 +117,17 @@ export async function runProgram(request, profile) {
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':'xlsx',
       'application/vnd.openxmlformats-officedocument.presentationml.presentation':'pptx' }[mime] || 'bin'
     const name = `result.${extension}`
-    writeFileSync(resolve(store.directory, 'drafts', name), bytes, { mode: 0o600, flag: 'wx' })
-    const session = new NativeArtifactSession({ store, checkActive, finalFiles: true, validateSnapshot: validateNativeOutputSnapshot })
-    const binding = { executionId: command.executionId, threadId: command.commandId, turnId: command.messageId }
-    session.bindTurn(binding)
-    const file = await session.callTool({ ...binding, callId: 'program-output', tool: 'artifact_stage',
-      arguments: { path: `/outputs/${name}`, displayName: name, mediaTypeHint: mime } })
-    const content = JSON.stringify({ summary: name, artifactRefs: [file.artifactRef], data: null })
-    return session.finalize({ ...binding, finishReason: 'completed', content }, inputs.map(({inputRef, sha256}) =>
-      ({ inputRef, sha256, carrier: 'local-file', delivery: 'DELIVERED' })))
+    // A program has one bounded stdout, no model turn or mutable draft. Keep the
+    // existing output ID and fsynced result, without copying through /outputs or
+    // manufacturing model call/selection journals. Only the result is recoverable.
+    const outputId = `output_${skillDigest({ threadId: command.commandId, turnId: command.messageId, callId: 'program-output' })}`
+    const artifact = { outputId, displayName: name, contentMimeType: mime, sha256: skillHash(bytes), byteLength: String(bytes.length) }
+    store.writeBlob(outputId, bytes)
+    const blob = store.verifyBlob(outputId, artifact)
+    if (await validateNativeOutputSnapshot(blob.path, mime) !== mime) throw failure()
+    checkActive()
+    return store.persistNativeResult({ data: null, artifacts: [artifact], effectDependencies: [],
+      inputReceipts: inputs.map(({ inputRef, sha256 }) => ({ inputRef, sha256, carrier: 'local-file', delivery: 'DELIVERED' })) })
   } catch (error) {
     checkActive()
     if (signal?.aborted) throw Object.assign(failure(), { code: 'SKILL_LEASE_UNCERTAIN' })
