@@ -12,7 +12,7 @@ import { createMessageDevice, sendLocalMessage } from '../native-message.mjs'
 const fixture = `
 import os,sys,socket,json
 sys.path.insert(0,sys.argv[1])
-from adapter import Mailbox, LocalServer, now, require
+from adapter import Mailbox, LocalServer, now, require, inherited_listener
 from desktop import Desktop
 root=sys.argv[2]
 class UI:
@@ -43,6 +43,9 @@ old=cfg;cfg+=b' '
 require(mail.request('/v1/send',body)['status']=='REJECTED');cfg=old
 rejects(lambda:mail.request('/v1/send',body))
 sock=socket.socket(socket.AF_UNIX);sock.bind(root+'/s');os.chmod(root+'/s',0o600);sock.listen()
+with socket.socket(socket.AF_UNIX) as unbound:
+    rejects(lambda:inherited_listener(os.dup(unbound.fileno())))
+sock=inherited_listener(sock.detach())
 print('ready',flush=True)
 LocalServer(sock,mail,os.geteuid()).serve_forever()
 `

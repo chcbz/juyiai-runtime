@@ -150,13 +150,26 @@ def configuration():
         return f.read(65537)
 
 
+def inherited_listener(fd):
+    # Python 3.6 labels an inherited descriptor AF_INET by default. Verify the
+    # kernel domain, not the wrapper's supplied family, before accepting peers.
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM, fileno=fd)
+    try:
+        require(listener.getsockopt(socket.SOL_SOCKET, socket.SO_DOMAIN) == socket.AF_UNIX)
+        require(listener.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) == socket.SOCK_STREAM)
+        require(listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN))
+        return listener
+    except Exception:
+        listener.close()
+        raise
+
+
 if __name__ == '__main__':
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from desktop import Desktop
     require(os.geteuid() != 0 and os.getenv('LISTEN_PID') == str(os.getpid()) and os.getenv('LISTEN_FDS') == '1')
-    listener = socket.socket(fileno=3)
-    require(listener.family == socket.AF_UNIX and listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN))
+    listener = inherited_listener(3)
     os.umask(0o077)
     mailbox = Mailbox('/var/lib/cyf-wechat/operations.sqlite', Desktop(), configuration)
     LocalServer(listener, mailbox, 0).serve_forever()
