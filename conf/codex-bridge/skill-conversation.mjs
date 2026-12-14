@@ -88,7 +88,7 @@ export function validateCommittedSkillResult(manifest, command, descriptor, phas
 // Shared by the profiles of one unified host process. Queued work remains in the
 // authenticated API inbox; never claim a lease before a slot becomes available.
 export class SkillExecutionSlots {
-  constructor(limit = 8, agentLimit = 4, programLimit = 5) {
+  constructor(limit = 10, agentLimit = 5, programLimit = 6) {
     this.limit = limit
     this.agentLimit = agentLimit
     this.programLimit = programLimit

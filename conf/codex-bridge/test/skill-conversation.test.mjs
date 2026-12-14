@@ -897,18 +897,18 @@ function scheduledProgram(c) {
     outputs: { ...c.outputs, dataSchema: null, artifactsRequired: true } }
 }
 
-test('slot scheduler: four agent executions leave capacity for a program behind a blocked agent', async t => {
+test('slot scheduler: five agent executions leave capacity for a program behind a blocked agent', async t => {
   const { SkillExecutionSlots } = await import('../skill-conversation.mjs')
   const slots = new SkillExecutionSlots(), { lane, c } = fixture(t), started = [], gates = []
-  const commands = Array.from({ length: 6 }, (_, i) => ({ ...c, executionId: 'e'+i, scope: { ...c.scope, taskId: 't'+i } }))
-  commands[5] = scheduledProgram(commands[5])
+  const commands = Array.from({ length: 7 }, (_, i) => ({ ...c, executionId: 'e'+i, scope: { ...c.scope, taskId: 't'+i } }))
+  commands[6] = scheduledProgram(commands[6])
   lane.request = async () => ({ items: commands.map(wireCommand) })
   lane.process = async cmd => { started.push(cmd.executionId); await new Promise(resolve => gates.push(resolve)) }
   let wakes = 0
   const live = { slots, current: () => true, wake: () => wakes++, settled() {} }
   assert.equal((await lane.poll({live})).deferred, 1)
-  assert.deepEqual(started, ['e0','e1','e2','e3','e5'])
-  gates[4](); await lane.jobs.get('e5'); assert.equal(wakes, 0)
+  assert.deepEqual(started, ['e0','e1','e2','e3','e4','e6'])
+  gates[5](); await lane.jobs.get('e6'); assert.equal(wakes, 0)
   gates[0](); await lane.jobs.get('e0'); assert.equal(wakes, 1)
   gates.forEach(release => release()); await Promise.all(lane.jobs.values())
   assert.equal(slots.active.size, 0); assert.equal(slots.agents.size, 0)
@@ -938,7 +938,7 @@ test('uncertain input retries back off per execution and reset after success', a
   assert.equal((await lane.poll()).processed, 1); assert.equal(lane.unknownRetries.size, 0)
 })
 
-test('live skill slots: staggered arrivals share five slots across agents, serialize one task and refill on any completion', async t => {
+test('live skill slots: staggered arrivals share six program slots across agents, serialize one task and refill on any completion', async t => {
   const { SkillExecutionSlots } = await import('../skill-conversation.mjs')
   const slots = new SkillExecutionSlots(), gates = new Map(), started = [], errors = []
   const setup = prefix => {
@@ -953,12 +953,12 @@ test('live skill slots: staggered arrivals share five slots across agents, seria
     return { push: (i, task = i) => queued.push(scheduledProgram({ ...c, executionId: prefix+i, scope: { ...c.scope, taskId: prefix+task } })), poll: () => lane.poll({ live }), wakes: () => wakes, lane }
   }
   const a = setup('A'), b = setup('B'); const finish = async (agent, id) => { const job = agent.lane.jobs.get(id); gates.get(id)(); await job }
-  a.push(1); await a.poll(); a.push(7,1)
-  for (let i=2;i<=6;i++) { a.push(i); await a.poll() }
+  a.push(1); await a.poll(); a.push(8,1)
+  for (let i=2;i<=7;i++) { a.push(i); await a.poll() }
   b.push(1); await b.poll(); await a.poll()
-  assert.deepEqual(started, ['A1','A2','A3','A4','A5']); assert.equal(slots.active.size, 5)
-  await finish(a,'A4'); assert.ok(b.wakes()); await b.poll(); assert.equal(started.at(-1),'B1'); await a.poll(); assert.equal(started.length,6)
-  await finish(b,'B1'); await a.poll(); assert.equal(started.at(-1),'A6'); await finish(a,'A1'); await a.poll(); assert.equal(started.at(-1),'A7')
+  assert.deepEqual(started, ['A1','A2','A3','A4','A5','A6']); assert.equal(slots.active.size, 6)
+  await finish(a,'A4'); assert.ok(b.wakes()); await b.poll(); assert.equal(started.at(-1),'B1'); await a.poll(); assert.equal(started.length,7)
+  await finish(b,'B1'); await a.poll(); assert.equal(started.at(-1),'A7'); await finish(a,'A1'); await a.poll(); assert.equal(started.at(-1),'A8')
   for (const id of [...a.lane.jobs.keys()]) await finish(a,id)
   assert.equal(slots.active.size,0); assert.deepEqual(errors,[])
 })
@@ -1058,19 +1058,19 @@ test('release while delivering usage is not lost; recovery-only polls do not era
 test('program saturation does not hide Agent work on the same lane; mixed contexts remain bounded', async t => {
   const { SkillExecutionSlots } = await import('../skill-conversation.mjs')
   const slots = new SkillExecutionSlots(), { lane, c } = fixture(t), gates = new Map()
-  const commands = Array.from({ length: 10 }, (_, i) => ({ ...c, executionId: 'mix'+i, scope: { ...c.scope, taskId: 'scope'+i } }))
-  const queue = commands.slice(0, 6).map(scheduledProgram)
+  const commands = Array.from({ length: 12 }, (_, i) => ({ ...c, executionId: 'mix'+i, scope: { ...c.scope, taskId: 'scope'+i } }))
+  const queue = commands.slice(0, 7).map(scheduledProgram)
   lane.request = async () => ({ items: queue.map(wireCommand) })
   lane.process = cmd => new Promise(resolve => gates.set(cmd.executionId, resolve))
   let wakes = 0
   const live = { slots, current: () => true, wake: () => wakes++, settled() {}, onError: assert.fail }
-  assert.equal((await lane.poll({ live })).processed, 5)
-  queue.push(...commands.slice(6))
-  assert.equal((await lane.poll({ live })).processed, 3)
-  assert.equal(slots.active.size, 8); assert.equal(slots.agents.size, 3)
-  assert(!gates.has('mix5')); assert(!gates.has('mix9'))
+  assert.equal((await lane.poll({ live })).processed, 6)
+  queue.push(...commands.slice(7))
+  assert.equal((await lane.poll({ live })).processed, 4)
+  assert.equal(slots.active.size, 10); assert.equal(slots.agents.size, 4)
+  assert(!gates.has('mix6')); assert(!gates.has('mix11'))
   gates.get('mix0')(); await lane.jobs.get('mix0'); assert.equal(wakes, 1)
-  queue.shift(); await lane.poll({ live }); assert(gates.has('mix5'))
+  queue.shift(); await lane.poll({ live }); assert(gates.has('mix6'))
   for (const finish of gates.values()) finish()
   await Promise.all(lane.jobs.values()); assert.equal(slots.active.size, 0)
 })
