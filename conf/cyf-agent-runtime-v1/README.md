@@ -590,3 +590,15 @@ self-hosted assets. Reuse existing installation/session identities on upgrade.
 启用材料的独立 profile 还须在 modelSync 内提供 `fixturePath`（本地运维自有的绝对路径）和 `fixtureDigest`（文件原始字节的 `sha256:<hex>`）。文件是合成样本数组，每项含 `mimeType`、`carrier`、`base64`、`answer`（材料中待提取的非空验证码字符串）；按实际 supportedInputs 逐一匹配，通配 LOCAL_FILE 使用纯文本。不得使用用户数据、密钥或生产历史材料。缺样本、摘要不符、模型输出不符、能力下降均不换模。探测结果只复用在本进程本主体，不改写安装配置与原版认证。失败后同版本不会按每次心跳重复花费；排障后可在受控重连或更高版本重新验证。
 
 在当前会话注册后和心跳重读。改绑事件只加速重读；直接 SQL 更新无即时事件。成功验证后再次核对目标，等旧工作及恢复结束再同步交换，确认注册后报告 APPLIED。进程重启以安装基线启动，再重新同步，不承诺重启窗口内已使用新模型。线程不跨模型复用；DELTA 无匹配线程沿既有未执行证明申请 BOOTSTRAP。不得把 APPLIED 当作单次供应商模型或扣费依据。
+
+### Immutable Python library cache (1.3.123)
+
+When preparing a **new** sandbox image, `lib/prepare-toolchain-image.mjs`
+uses only the pinned interpreter to derive checked-hash bytecode from the
+frozen Python library sources. Cache paths and SHA-256 hashes are part of
+`manifest.json`; no request compiles into the image or shares an interpreter.
+User programs are not cached. Existing images remain readable but will not
+be accelerated by a code-only update. For this upgrade prepare a fresh image
+in the private stage instead of retaining `.sandbox-toolchain` from a donor.
+Check `pythonCaches` in the preparation receipt and validate the image
+before activation. Never add files to a published or hard-linked donor image.

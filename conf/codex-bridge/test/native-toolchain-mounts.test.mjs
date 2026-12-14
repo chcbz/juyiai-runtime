@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, renameSync, symlinkSync, chmodSync, statSync, utimesSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, renameSync, realpathSync, symlinkSync, chmodSync, statSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { nativeToolchainMountArgs, readNativeToolchainImage, validateNativeExecutionToolchain, validateNativeExecutionToolchainAsync } from '../native-execution-profile.mjs'
@@ -163,4 +163,38 @@ test('failed preparation unlinks only its own aliases and leaves sources unchang
 test('sharing cannot be declared outside the containing installation', t => {
   const f = fixture(t)
   assert.throws(() => prepareToolchainImage({ directory: f.directory, toolchain: f.raw, sharedRoot: resolve(f.root, 'source') }), /SHARED_ROOT_INVALID/)
+})
+
+function pythonFixture(t, source) {
+  const f = fixture(t), python = realpathSync('/usr/bin/python3')
+  const add = (sourcePath, sandboxPath) => f.raw.files.push({ sourcePath, sandboxPath,
+    sha256: createHash('sha256').update(readFileSync(sourcePath)).digest('hex') })
+  const path = resolve(f.root, 'sample.py')
+  writeFileSync(path, source, { mode: 0o644 })
+  add(python, '/usr/bin/python3')
+  add(path, '/usr/lib/python3.11/site-packages/sample.py')
+  return { ...f, prepare: () => prepareToolchainImage({ directory: f.directory, toolchain: f.raw, python }) }
+}
+
+test('installation derives checked-hash cache from pinned libraries without importing them; cache drift fails closed', t => {
+  const f = pythonFixture(t, 'raise RuntimeError("must not import during preparation")\n')
+  const report = f.prepare()
+  assert.equal(report.pythonCaches, 1)
+  const verified = validateNativeExecutionToolchain(f.load())
+  const cache = verified.files.find(file => file.sandboxPath.endsWith('.pyc'))
+  assert.match(cache.sandboxPath, /^\/usr\/lib\/python3\.11\/site-packages\/__pycache__\/sample\..+\.pyc$/)
+  const bytes = readFileSync(cache.sourcePath)
+  assert.equal(bytes.readUInt32LE(4), 3, 'PEP 552 checked hash')
+  assert.ok(bytes.includes('/usr/lib/python3.11/site-packages/sample.py') && !bytes.includes(f.root))
+  assert.equal(validateNativeExecutionToolchain(verified), verified)
+  bytes[bytes.length - 1] ^= 1
+  writeFileSync(cache.sourcePath, bytes)
+  assert.throws(() => validateNativeExecutionToolchain(verified), /TOOLCHAIN_DRIFT/)
+})
+
+test('failed library preparation removes only the unpublished image', t => {
+  const f = pythonFixture(t, 'def invalid(:\n')
+  assert.throws(() => f.prepare(), /PYTHON_CACHE_FAILED/)
+  assert.throws(() => statSync(f.directory), { code: 'ENOENT' })
+  assert.equal(readFileSync(resolve(f.root, 'sample.py'), 'utf8'), 'def invalid(:\n')
 })

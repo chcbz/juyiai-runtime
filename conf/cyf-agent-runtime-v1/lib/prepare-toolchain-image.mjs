@@ -1,6 +1,7 @@
-// Installation-only layout preparation. No downloads, compilation, activation,
+// Installation-only layout preparation. No downloads, native builds, activation,
 // credentials or request-time copies. Consume the already verified toolchain.
 import { chmodSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { dirname, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -9,7 +10,30 @@ const bridge = resolve(dirname(fileURLToPath(import.meta.url)), '../../codex-bri
 const profile = await import(pathToFileURL(resolve(bridge, 'native-execution-profile.mjs')))
 const fail = code => { throw Object.assign(new Error(code), { code }) }
 
-export function prepareToolchainImage({ directory, toolchain, documentFailure, browserFailure, sharedRoot }) {
+// Only the pinned installer interpreter processes the frozen library sources.
+// Never import them, copy a donor cache, or compile user programs. Checked-hash
+// caches survive stage relocation; tracebacks contain only sandbox paths.
+function preparePythonCache(root, files, python) {
+  if (!files.some(f => f.sandboxPath === '/usr/bin/python3' && f.sourcePath === python)) fail('NATIVE_TOOLCHAIN_PYTHON_INVALID')
+  const sources = files.map(f => f.sandboxPath).filter(p => /^\/usr\/lib(?:64)?\/python3\.\d+\/.+\.py$/.test(p))
+  const result = spawnSync(python, ['-I', '-B', '-S', '-c', `
+import json, os, py_compile, sys
+os.umask(0o022)
+for name in json.load(sys.stdin):
+    cache = py_compile.compile('.' + name, dfile=name, doraise=True,
+                               invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
+    print('/' + os.path.relpath(cache))
+`], { cwd: root, encoding: 'utf8', input: JSON.stringify(sources), env: { LANG: 'C.UTF-8' } })
+  if (result.status !== 0) fail('NATIVE_TOOLCHAIN_PYTHON_CACHE_FAILED')
+  const paths = result.stdout.split('\n').filter(Boolean)
+  if (paths.length !== sources.length) fail('NATIVE_TOOLCHAIN_PYTHON_CACHE_FAILED')
+  return paths.map((sandboxPath, i) => {
+    if (dirname(sandboxPath) !== `${dirname(sources[i])}/__pycache__` || !sandboxPath.endsWith('.pyc')) fail('NATIVE_TOOLCHAIN_PYTHON_CACHE_FAILED')
+    return { sandboxPath, sha256: createHash('sha256').update(readFileSync(root + sandboxPath)).digest('hex') }
+  })
+}
+
+export function prepareToolchainImage({ directory, toolchain, documentFailure, browserFailure, sharedRoot, python }) {
   const fixed = profile.validateNativeExecutionToolchain(toolchain)
   // Only this immutable installation owns shared bytes. Host libraries are
   // deliberately copied: a host package update must not mutate this image.
@@ -41,14 +65,15 @@ export function prepareToolchainImage({ directory, toolchain, documentFailure, b
         copiedFiles++; copiedBytes += source.size
       }
     }
+    const caches = python ? preparePythonCache(root, fixed.files, python) : []
     const manifest = { schemaVersion: 1, shell: fixed.shell,
-      files: fixed.files.map(({ sandboxPath, sha256 }) => ({ sandboxPath, sha256 })),
+      files: fixed.files.map(({ sandboxPath, sha256 }) => ({ sandboxPath, sha256 })).concat(caches),
       ...(documentFailure ? { documentFailure } : {}), ...(browserFailure ? { browserFailure } : {}) }
     writeFileSync(resolve(directory, 'manifest.json'), JSON.stringify(manifest) + '\n', { flag: 'wx', mode: 0o644 })
     // Verify actual shared/copied bytes and closure, not a source-only receipt.
     const result = profile.validateNativeExecutionToolchain(profile.readNativeToolchainImage(directory).toolchain)
     chmodSync(directory, 0o755)
-    return { files: result.files.length, sharedFiles, sharedBytes, copiedFiles, copiedBytes, mounts: profile.nativeToolchainMountArgs(result).filter(arg => arg === '--ro-bind').length,
+    return { files: result.files.length, pythonCaches: caches.length, sharedFiles, sharedBytes, copiedFiles, copiedBytes, mounts: profile.nativeToolchainMountArgs(result).filter(arg => arg === '--ro-bind').length,
       manifestSha256: createHash('sha256').update(readFileSync(resolve(directory, 'manifest.json'))).digest('hex') }
   } catch (error) { rmSync(directory, { recursive: true, force: true }); throw error }
 }
@@ -66,7 +91,8 @@ export async function prepareInstalledToolchain(root) {
   else documentFailure = 'NATIVE_DOCUMENT_TOOLCHAIN_UNAVAILABLE'
   if (existsSync(resolve(bridge, '.browser-toolchain'))) toolchain = measureNativeBrowserToolchain({ base: toolchain })
   else browserFailure = 'NATIVE_BROWSER_TOOLCHAIN_UNAVAILABLE'
-  return prepareToolchainImage({ directory: resolve(bridge, '.sandbox-toolchain'), toolchain, documentFailure, browserFailure, sharedRoot: root })
+  return prepareToolchainImage({ directory: resolve(bridge, '.sandbox-toolchain'), toolchain, documentFailure, browserFailure, sharedRoot: root,
+    python: documentFailure ? undefined : realpathSync(resolve(bridge, '.toolchain/bin/python')) })
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

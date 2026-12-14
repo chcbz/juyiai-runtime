@@ -77,17 +77,33 @@ const toolchainState = toolchain => {
   }
   return [...paths].sort().map(path => {
     const stat = lstatSync(path, { bigint: true })
-    return [path, ...['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs', 'mode', 'uid', 'gid'].map(key => String(stat[key]))]
+    return [path, stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, stat.mode, stat.uid, stat.gid]
   })
 }
-const sameState = (left, right) => JSON.stringify(left) === JSON.stringify(right)
+const sameState = (left, right) => left.length === right.length && left.every((row, i) =>
+  row.length === right[i].length && row.every((value, k) => value === right[i][k]))
+// Only a frozen, fully attested handle has a proof. Its ancestor boundary can
+// change only if a checked path changes. Re-stat every entry, without rebuilding
+// the path set, sorting or serializing two copies on the execution thread.
+const stillVerified = toolchain => {
+  const proof = verifiedToolchains.get(toolchain)
+  if (!proof) return false
+  for (const row of proof) {
+    const s = lstatSync(row[0], { bigint: true })
+    if (s.dev !== row[1] || s.ino !== row[2] || s.size !== row[3] || s.mtimeNs !== row[4] ||
+        s.ctimeNs !== row[5] || s.mode !== row[6] || s.uid !== row[7] || s.gid !== row[8]) return false
+  }
+  return true
+}
 const freezeToolchain = value => Object.freeze({ shell: value.shell, ...(value.imageRoot ? { imageRoot: value.imageRoot } : {}), files: Object.freeze(value.files.map(file => Object.freeze({ ...file }))) })
 
 export const validateNativeExecutionToolchain = toolchain => {
   if (!object(toolchain) || !Array.isArray(toolchain.files) || !toolchain.files.length || !['/bin/bash', '/bin/sh'].includes(toolchain.shell)) fail('NATIVE_EXECUTION_TOOLCHAIN_REQUIRED')
   let before
-  try { before = toolchainState(toolchain) } catch { /* Original validation below supplies the precise failure. */ }
-  if (before && verifiedToolchains.has(toolchain) && sameState(verifiedToolchains.get(toolchain), before)) return toolchain
+  try {
+    if (stillVerified(toolchain)) return toolchain
+    before = toolchainState(toolchain)
+  } catch { /* Original validation below supplies the precise failure. */ }
   const targets = new Set()
   const files = toolchain.files.map(file => {
     if (!object(file) || typeof file.sourcePath !== 'string' || resolve(file.sourcePath) !== file.sourcePath || realpathSync(file.sourcePath) !== file.sourcePath || !hash(file.sha256)
@@ -251,7 +267,7 @@ const measureNativeConfiguration = ({ skills, skillConfiguration, nativeExecutio
     return Object.freeze({ skillKey: skill.skillKey, packageRoot, packageTreeDigest: skill.packageTreeDigest })
   }).sort((a, b) => a.skillKey.localeCompare(b.skillKey))
   const fixedToolchain = verifiedOnly ? (() => {
-    if (!verifiedToolchains.has(toolchain) || !sameState(verifiedToolchains.get(toolchain), toolchainState(toolchain))) fail('NATIVE_EXECUTION_TOOLCHAIN_DRIFT')
+    if (!stillVerified(toolchain)) fail('NATIVE_EXECUTION_TOOLCHAIN_DRIFT')
     return toolchain
   })() : validateNativeExecutionToolchain(toolchain)
   if (!Array.isArray(skillConfiguration)) fail('NATIVE_SKILL_CONFIG_INVALID')
