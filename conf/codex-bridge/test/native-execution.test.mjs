@@ -366,3 +366,16 @@ for (const kind of ['TASK','PRIVATE']) test(`structured ${kind} file selection r
   await assert.rejects(runNativeExecution({...request,mayStartTurn:false}),{code:'NATIVE_EXECUTION_TURN_FAILED'});assert.equal(store.loadResult(),null)
   restored='final_answer';const result=await runNativeExecution({...request,mayStartTurn:false});assert.equal(result.result.artifacts[0].outputId,args.artifactRefs[0]);assert.equal(runs,1)
 })
+
+test('selected host domain tools replace the sandbox business socket',async t=>{
+  const f=fixture(t),profile=f.request.profileRuntime,open=profile.openNativeExecutionAdapter
+  f.command.toolPolicyRef='NATIVE_DOMAIN_API_V1'
+  const packageRoot=resolve(f.store.directory,'pkg');mkdirSync(packageRoot);writeFileSync(resolve(packageRoot,'SKILL.md'),'fixture')
+  profile.openNativeExecutionAdapter=async(input,id,b,options)=>{
+    assert.equal(options.nativeExecution.businessSocket,undefined)
+    assert.ok(options.nativeExecution.tools.some(x=>x.name==='fixture_send'))
+    return open(input,id,b,options)
+  }
+  await runNativeExecution({...f.request,entries:[{descriptor:{skillKey:'fixture',skillInstallationId:'id',packageRoot,packageTreeDigest:'a'.repeat(64)}}],
+    openDomainTools:()=>({tools:[{name:'fixture_send'}],call(){throw Error('unexpected')}})})
+})

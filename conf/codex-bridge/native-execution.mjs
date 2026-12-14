@@ -77,7 +77,7 @@ export function measureInstalledScopeConfiguration(profileRuntime, entries, skil
   return compareProspectiveTaskConfiguration(profileRuntime, { scopeKind: 'TASK', outputs: { dataSchema: null },
     entries, skillConfiguration, toolPolicyRef: NATIVE_SKILL_SCRIPT_POLICY, privateTools: null }, true, true)
 }
-export async function runNativeExecution({ command, inputs, entries, store, checkActive, signal, profileRuntime, model, effort, mayStartTurn = true, skillConfiguration = [], exchangeBusiness, bindInstallation, capability = null }) {
+export async function runNativeExecution({ command, inputs, entries, store, checkActive, signal, profileRuntime, model, effort, mayStartTurn = true, skillConfiguration = [], exchangeBusiness, bindInstallation, openDomainTools, capability = null }) {
   if (!profileRuntime?.openNativeExecutionAdapter) fail('NATIVE_EXECUTION_PROFILE_UNAVAILABLE')
   if (skillConfiguration.length && command.toolPolicyRef !== NATIVE_SKILL_SCRIPT_POLICY) fail('NATIVE_SKILL_CONFIG_POLICY_MISMATCH')
   const networkAccess = selectedNetworkAccess(skillConfiguration)
@@ -128,18 +128,21 @@ export async function runNativeExecution({ command, inputs, entries, store, chec
       local.localCodeMode=requestModel=>requestModel===model && !unsupportedCodeSource
         && store.read('native-turn')?.executionId===command.executionId
     const hostTool = capability?.open({ entries, store, skillConfiguration, domainSocket, checkActive, signal, session })
+    const domainTools = domainSocket && openDomainTools?.({entries,command,store,session,exchangeBusiness,signal})
+    const hostTools = hostTool ? [hostTool.tool] : domainTools?.tools ?? []
     // Parent usage and host-tool usage are separate. Recognize the single
     // successfully staged host call in subsequent parent tool history, never as zero child cost.
     let hostCallId=null
-    const nativeExecution = hostTool ? { ...local, networkAccess, tools: [...local.tools, hostTool.tool],
-      ...(local.localArtifactCall ? {localArtifactCall:id=>id === hostCallId && !local.localArtifactCall(id) ? hostTool.tool.name : id === hostCallId ? undefined : local.localArtifactCall(id)} : {}),
+    const nativeExecution = hostTools.length ? { ...local, networkAccess, tools: [...local.tools, ...hostTools],
+      ...(hostTool && local.localArtifactCall ? {localArtifactCall:id=>id === hostCallId && !local.localArtifactCall(id) ? hostTool.tool.name : id === hostCallId ? undefined : local.localArtifactCall(id)} : {}),
       async callTool(ctx) {
-      if (ctx.tool !== hostTool.tool.name) return local.callTool(ctx)
+      if (!hostTools.some(t=>t.name===ctx.tool)) return local.callTool(ctx)
+      if (domainTools) return domainTools.call(ctx)
       const result=await hostTool.call(ctx)
       if (skillId(ctx.callId)) hostCallId=ctx.callId
       return result
     } } : { ...local, networkAccess }
-    if (domainSocket) {
+    if (domainSocket && !domainTools) {
       if (entries.length !== 1 || typeof exchangeBusiness !== 'function') fail('NATIVE_BUSINESS_API_UNAVAILABLE')
       businessSocket = await openBusinessSocket(store.directory, async (...args) => {
         checkActive()
@@ -150,7 +153,7 @@ export async function runNativeExecution({ command, inputs, entries, store, chec
     }
     const adapter = await profileRuntime.openNativeExecutionAdapter(resolve(store.directory, 'inputs'), requestKey, binding, {
       scratchDirectory: resolve(store.directory, 'scratch'), draftsDirectory: resolve(store.directory, 'drafts'),
-      ...(command.usageMode === 'RESPONSE_V2' ? { meteredAdmission: { store, instructionsSha256, profileTools:[...nativeArtifactOutputTools({dataSchema:null}),...(hostTool ? [hostTool.tool] : [])], ...(hostTool ? capability.admission() : {costResources:[]}), localArtifactOnly:!hostTool && onlyLocalArtifactTools(command.scope?.kind, command.privateTools, entries, skillConfiguration, command.toolPolicyRef), model: model ?? null, effort: effort ?? null } } : {}),
+      ...(command.usageMode === 'RESPONSE_V2' ? { meteredAdmission: { store, instructionsSha256, profileTools:[...nativeArtifactOutputTools({dataSchema:null}),...hostTools], ...(hostTool ? capability.admission() : {costResources:[]}), localArtifactOnly:!hostTools.length && onlyLocalArtifactTools(command.scope?.kind, command.privateTools, entries, skillConfiguration, command.toolPolicyRef), model: model ?? null, effort: effort ?? null } } : {}),
       skills: selectedPackages(entries),
       skillConfiguration, nativeExecution, requireExistingState: Boolean(existing)
     })

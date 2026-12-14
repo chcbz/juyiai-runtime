@@ -51,6 +51,7 @@ import { materialProfileFromInputCarriers } from './skill-config-candidate.mjs'
 import { hostSkillSlots, SkillConversationLane } from './skill-conversation.mjs'
 import { runProgram } from "./program-executor.mjs"
 import { NATIVE_PROGRAM_POLICY } from "./skill-executor.mjs"
+import { messageDeviceForState, openMessageTools, pollNativeMessages } from './native-message.mjs'
 import { comparePreparedInstructionConfiguration, measureInstalledInstructionConfiguration, measureInstalledScopeConfiguration, compareProspectiveTaskConfiguration, nativeExecutionRequestBinding, runNativeExecution } from './native-execution.mjs'
 import { installedCostProfiles } from './cost-profile-report.mjs'
 import { initializeNativeToolchain } from './native-document-toolchain.mjs'
@@ -4312,6 +4313,7 @@ export const bindMeasuredSkillSession = (state, binding) => {
           const skillConfiguration = bound ? [] : resolveNativeSkillConfiguration(request.command, request.entries, subjectConfig())
           if (bound && !request.store.read('native-start-attempt') && !state.appServerAdapter) await state.ensureAppServer?.()
           return runNativeExecution({ ...request, ...(bound && !bound.mountPackage ? {entries:[]} : {}), profileRuntime, skillConfiguration,
+            openDomainTools: options => openMessageTools({...options,deviceFor:pin=>messageDeviceForState(state,pin)}),
             capability:bound?.capability, model:state.profile.chatModel || state.profile.codexModel, effort:bound?.effort || state.profile.chatReasoningEffort })
         },
         getRuntimeHeaders: () => state.runtimeTransport?.headers(), fetchFn: (url, opts) => state.runtimeTransport.nativeFetch(url, opts),
@@ -5445,6 +5447,7 @@ export async function serviceRuntimeRecovery(state, profile, apiOrigin, sendRepo
     startBoundedSkillResultReplay({ manager: state.skillInstallManager, replayToken: skillReplayToken,
       isStable: () => state.runtimeTransport?.reportReady() && state.skillInstallManager.session === skillReplayToken })
   }
+  if (confirmed && !processor.paused) pollNativeMessages(state)
   if (!steady && state.runtimeTransport.ready()) {
     startNativeConversationPoller(profile, state)
     // New executions use the protocol5 native conversation poll, never an image lane.
