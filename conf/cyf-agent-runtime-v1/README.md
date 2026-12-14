@@ -639,3 +639,20 @@ sandbox runs at once, after input materialization and before result storage.
 Queued runs retain their lease renewal and leave no program-start journal.
 Cancellation removes a waiter; an active permit is returned after child close
 and cleanup. `native-compute-wake` emits only wait time and queue depth.
+
+Optional top-level `concurrency` in `unified.host.json` (defaults shown):
+
+```json
+"concurrency": { "total": 10, "agent": 5, "program": 6, "compute": 3 }
+```
+
+Use four positive safe integers. Effective admissions satisfy both total and
+class limits. Replace the file atomically with unchanged ownership and safe
+permissions. Each existing heartbeat (normally 30 seconds) checks file metadata;
+only a changed host file is reread, not the referenced profiles. Removing the
+block restores defaults. Other host fields are not hot-reloaded: if they differ
+from startup, or the file is unsafe or malformed, the previous limits stay in
+force. Invalid startup configuration still fails validation. Growth wakes
+waiters; shrink never revokes running jobs. `runtime-health.json` reports
+`concurrency` limits, `active`, `computing`, `updatedAt` (epoch milliseconds of
+last effective change), and `rejected` (failed refresh). No new timer or watcher.

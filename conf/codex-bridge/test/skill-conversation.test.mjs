@@ -1074,3 +1074,14 @@ test('program saturation does not hide Agent work on the same lane; mixed contex
   for (const finish of gates.values()) finish()
   await Promise.all(lane.jobs.values()); assert.equal(slots.active.size, 0)
 })
+
+test('live resize wakes newly eligible lanes and never revokes or overfills on shrink', async () => {
+  const { SkillExecutionSlots } = await import('../skill-conversation.mjs')
+  const slots = new SkillExecutionSlots(3,1,1), held = [slots.acquire(false), slots.acquire(true)], wakes = []
+  for (const program of [false,true]) slots.wait({wake: () => wakes.push(program)}, () => slots.available(program), () => true)
+  slots.resize({total:3,agent:2,program:1}); assert.deepEqual(wakes,[false]); held.push(slots.acquire(false))
+  slots.resize({total:4,agent:2,program:2}); assert.deepEqual(wakes,[false,true]); held.push(slots.acquire(true))
+  slots.resize({total:1,agent:1,program:1}); assert.equal(slots.active.size,4)
+  for (const token of held) { assert.equal(slots.canDiscover(),false); slots.release(token) }
+  assert.equal(slots.canDiscover(),true)
+})

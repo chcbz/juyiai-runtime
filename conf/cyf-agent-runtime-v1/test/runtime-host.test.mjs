@@ -2088,3 +2088,40 @@ test('outbound boot activates checked static subject before slow peer, never aut
     assert.ok(events.indexOf('checked:'+slow) < events.indexOf('resume'));
   } finally { clearTimeout(rescue); finishSlow(); }
 });
+
+test('heartbeat hot reloads only the concurrency block, retains last good limits and publishes effective state', async t => {
+  const { runUnifiedRuntime } = await import('../agent-runtime.mjs');
+  const { hostSkillSlots } = await import('../../codex-bridge/skill-conversation.mjs');
+  const { hostCompute } = await import('../../codex-bridge/program-executor.mjs');
+  const f = await fixture(t, { count: 1 }), stop = new AbortController();
+  const before = { total: 4, agent: 2, program: 3, compute: 1 }, after = { total: 6, agent: 4, program: 4, compute: 2 };
+  f.raw.concurrency = before;
+  const config = await f.config(), samples = [], logs = [];
+  const replace = async value => { await f.json(f.path+'.new', value); await rename(f.path+'.new', f.path); };
+  await runUnifiedRuntime({ config, apiOrigin: 'https://api.example.test', signal: stop.signal,
+    logger: event => logs.push(event), createAdapters: async () => ({ createExecutor: executors().createExecutor,
+      heartbeat: async () => {}, close: async () => {}, health: () => [] }),
+    waitFn: async () => {
+      const { concurrency: current } = JSON.parse(await readFile(resolve(config.stateRoot, 'runtime-health.json'), 'utf8'));
+      samples.push(current);
+      assert.equal(hostSkillSlots.limit, current.total); assert.equal(hostCompute.limit, current.compute);
+      switch (samples.length) {
+        case 1: return;
+        case 2: return replace({ ...f.raw, concurrency: after });
+        case 3: return writeFile(f.path, '{');
+        case 4: return replace({ ...f.raw, concurrency: { ...before, compute: 0 } });
+        case 5: return replace({ ...f.raw, hostId: 'foreign' });
+        case 6: return replace(f.raw);
+        case 7: return replace({ ...f.raw, concurrency: undefined });
+        default: stop.abort();
+      }
+    } });
+  assert.deepEqual(samples.map(({total,agent,program,compute}) => ({total,agent,program,compute})),
+    [before,before,after,after,after,after,before,{total:10,agent:5,program:6,compute:3}]);
+  assert.deepEqual(samples.map(s => s.rejected), [false,false,false,true,true,true,false,false]);
+  assert.equal(samples[0].updatedAt,samples[1].updatedAt); assert.equal(samples[2].updatedAt,samples[5].updatedAt);
+  assert.equal(logs.filter(e => e === 'runtime-concurrency-rejected').length,1);
+  for (const value of [null, {}, { ...before, total: -1 }, { ...before, agent: '5' }, { ...before, program: 1.5 }]) {
+    f.raw.concurrency = value; await assert.rejects(f.config(), code('RUNTIME_CONCURRENCY_INVALID'));
+  }
+});

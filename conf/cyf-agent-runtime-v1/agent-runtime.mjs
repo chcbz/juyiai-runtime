@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { readRuntimeHostConfig } from './lib/manifest.mjs';
+import { readRuntimeHostConfig, readConcurrencyUpdate } from './lib/manifest.mjs';
 import { readPrivateJson, createLogger, readEnrollmentSecret, readRuntimeProviderEnvironments, writePrivateJson } from './lib/security.mjs';
 import { classifyRuntimeError, RuntimeV1Client } from './lib/runtime-client.mjs';
 import { RuntimeHost } from './lib/runtime-host.mjs';
@@ -40,6 +40,19 @@ const wait = (ms, signal) => new Promise(resolveWait => {
 export async function runUnifiedRuntime({ config, apiOrigin, instanceId = randomUUID(), signal,
   createAdapters = createExecutionAdapterFactory, workspacePolicies, providerEnvironments, extractKnowledge, logger = () => {},
   heartbeatIntervalMs = 30000, waitFn = wait, createControl = createHostingControlServer } = {}) {
+  const { hostSkillSlots: slots, SkillExecutionSlots } = await import('../codex-bridge/skill-conversation.mjs');
+  const { hostCompute: pool, defaultComputeLimit } = await import('../codex-bridge/program-executor.mjs');
+  const base = new SkillExecutionSlots();
+  const defaults = { total: base.limit, agent: base.agentLimit, program: base.programLimit, compute: defaultComputeLimit };
+  let limits, updatedAt, rejected = false;
+  function apply(next) {
+    if (limits && Object.keys(defaults).every(key => limits[key] === next[key])) return;
+    pool.resize(next.compute);
+    slots.resize(next);
+    limits = next;
+    updatedAt = Date.now();
+  }
+  apply(config.concurrency ?? defaults);
   const adapters = await createAdapters({ config, instanceId, apiOrigin, workspacePolicies, providerEnvironments, extractKnowledge, logger });
   const host = new RuntimeHost({ config, instanceId, createExecutor: adapters.createExecutor, flushEvidence: adapters.flushEvidence, cleanPrivateData: adapters.cleanPrivateData, admitRelationship: adapters.admitRelationship, logger });
   let controlServer = null;
@@ -73,12 +86,21 @@ export async function runUnifiedRuntime({ config, apiOrigin, instanceId = random
         // hold every Agent's heartbeat behind that one transport.
         void Promise.resolve().then(() => controlServer?.refresh?.()).catch(() =>
           logger('hosting-outbound-config-rejected', { code: 'HOSTING_OUTBOUND_CONFIG_REJECTED' }));
+        try {
+          const next = await readConcurrencyUpdate(config);
+          if (next !== undefined) apply(next ?? defaults);
+          rejected = false;
+        } catch {
+          if (!rejected) logger('runtime-concurrency-rejected', { code: 'RUNTIME_CONCURRENCY_REJECTED' });
+          rejected = true;
+        }
         await adapters.heartbeat();
         // Observation only: no credentials, business payloads or authority. A failed write
         // cannot stop healthy channels; the external monitor detects stale/missing evidence.
         if (adapters.health) {
           try { await writePrivateJson(resolve(config.stateRoot, 'runtime-health.json'), {
             version: 1, pid: process.pid, instanceId, observedAt: Date.now(), heartbeatIntervalMs,
+            concurrency: { ...limits, active: slots.active.size, computing: pool.active, updatedAt, rejected },
             agents: adapters.health()
           }); } catch { logger('runtime-health-write-failed', { code: 'HEALTH_SNAPSHOT_UNAVAILABLE' }); }
         }

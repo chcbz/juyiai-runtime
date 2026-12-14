@@ -96,6 +96,17 @@ export class SkillExecutionSlots {
     this.agents = new Set()
     this.waiters = new Map()
   }
+  resize({ total, agent, program }) {
+    const grow = total > this.limit || agent > this.agentLimit || program > this.programLimit
+    this.limit = total
+    this.agentLimit = agent
+    this.programLimit = program
+    // No revocation on shrink. Bound wakeups even if a lane re-registers immediately.
+    if (grow) {
+      const count = Math.min(total - this.active.size, this.waiters.size)
+      for (let i = 0; i < count; i++) if (!this.wakeOne()) break
+    }
+  }
   available(program) {
     // Contexts span materialization, execution and delivery. CPU permits do not.
     return this.active.size < this.limit && (program
@@ -146,6 +157,7 @@ export class SkillExecutionSlots {
     this.waiters.delete(selected.wake)
     this.pressure('wake', selected.entry)
     selected.wake()
+    return true
   }
   release(token) {
     if (!this.active.delete(token)) return

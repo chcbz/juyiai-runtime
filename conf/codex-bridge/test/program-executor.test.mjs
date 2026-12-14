@@ -106,3 +106,14 @@ test('queued sandbox cancellation does not journal a start; releasing all permit
   await Promise.all(running); assert.equal(last.store.read('program-start'), null)
   await runProgram(last, profile); assert(last.store.loadResult())
 })
+
+test('compute resize drains FIFO on growth and honours all outstanding permits on shrink', async () => {
+  const { ComputePool } = await import('../program-executor.mjs')
+  const pool = new ComputePool(1), gates = [], started = []
+  const jobs = [0,1,2,3].map(i => pool.run(null, () => new Promise(done => { started.push(i); gates[i] = done })))
+  pool.resize(3); await Promise.resolve(); assert.deepEqual(started, [0,1,2]); assert.equal(pool.active, 3)
+  pool.resize(1); gates[1](); gates[0](); await Promise.all(jobs.slice(0,2))
+  assert.deepEqual(started, [0,1,2]); assert.equal(pool.active, 1)
+  gates[2](); await jobs[2]; assert.deepEqual(started, [0,1,2,3]); gates[3](); await jobs[3]
+  assert.equal(pool.active, 0)
+})

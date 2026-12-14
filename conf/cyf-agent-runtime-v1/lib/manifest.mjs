@@ -69,6 +69,17 @@ const rejectLegacyCredentials = value => {
   }
 };
 
+// Keep the file reader out of the serializable configuration passed to adapters.
+const concurrencyReaders = new WeakMap();
+export function readConcurrencyUpdate(config) { return concurrencyReaders.get(config)?.(); }
+
+function concurrencySettings(value) {
+  if (value === undefined) return undefined;
+  if (!object(value) || Object.keys(value).sort().join(',') !== 'agent,compute,program,total'
+      || !Object.values(value).every(n => Number.isSafeInteger(n) && n > 0)) throw configError('RUNTIME_CONCURRENCY_INVALID');
+  return Object.freeze(value);
+}
+
 export async function readRuntimeHostConfig(configPath) {
   const { constants, lstat, open, realpath } = await import('node:fs/promises');
   const { dirname, isAbsolute, relative, resolve, sep } = await import('node:path');
@@ -84,7 +95,8 @@ export async function readRuntimeHostConfig(configPath) {
     }
     return path;
   }
-  async function jsonFile(path) {
+  const stamp = s => `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
+  async function jsonFile(path, observed) {
     await canonicalPath(path);
     const descriptor = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
@@ -96,13 +108,17 @@ export async function readRuntimeHostConfig(configPath) {
       const after = await descriptor.stat({ bigint: true });
       if (current.dev !== stat.dev || current.ino !== stat.ino || after.size !== stat.size
           || after.mtimeNs !== stat.mtimeNs || after.ctimeNs !== stat.ctimeNs) throw configError('RUNTIME_CONFIG_FILE_CHANGED');
-      return JSON.parse(bytes);
+      const data = JSON.parse(bytes);
+      observed?.(stamp(after));
+      return data;
     } finally { await descriptor.close(); }
   }
   const path = resolve(configPath);
-  const config = await jsonFile(path);
-  if (!object(config) || !['agents,configVersion,hostId,stateRoot', 'agents,configVersion,hostId,hostingControlPath,stateRoot'].includes(Object.keys(config).sort().join(','))
+  let revision;
+  const config = await jsonFile(path, value => { revision = value; });
+  if (!object(config) || !['agents,configVersion,hostId,stateRoot', 'agents,configVersion,hostId,hostingControlPath,stateRoot'].includes(Object.keys(config).filter(k => k !== 'concurrency').sort().join(','))
       || config.configVersion !== 1 || !exact(config.hostId) || !Array.isArray(config.agents) || !config.agents.length && !config.hostingControlPath) throw configError('RUNTIME_HOST_CONFIG_INVALID');
+  const limits = concurrencySettings(config.concurrency);
   await canonicalPath(config.stateRoot);
   const subjects = new Set(); const installations = new Set(); const roots = [];
   const contains = (left, right) => { const tail = relative(left, right); return tail === '' || (!tail.startsWith(`..${sep}`) && tail !== '..' && !isAbsolute(tail)); };
@@ -142,5 +158,18 @@ export async function readRuntimeHostConfig(configPath) {
   const result = { configVersion: 1, hostId: config.hostId, stateRoot: config.stateRoot, agents };
   if (Object.hasOwn(config, 'hostingControlPath')) result.hostingControl = await readHostingConfig(await canonicalPath(config.hostingControlPath), result);
   if (!agents.length && !result.hostingControl?.outbound) throw configError('RUNTIME_HOST_CONFIG_INVALID');
+  if (limits) result.concurrency = limits;
+  const { concurrency, ...startup } = config;
+  const fixed = stableJson(startup);
+  concurrencyReaders.set(result, async () => {
+    if (stamp(await lstat(path, { bigint: true })) === revision) return;
+    let nextRevision;
+    const { concurrency: next, ...other } = await jsonFile(path, value => { nextRevision = value; });
+    // Never adopt a different host, profile or state root through a budget refresh.
+    if (stableJson(other) !== fixed) throw configError('RUNTIME_STATIC_CONFIG_CHANGED');
+    const update = concurrencySettings(next);
+    revision = nextRevision;
+    return update ?? null; // explicit removal restores built-in defaults
+  });
   return deepFreeze(result);
 }

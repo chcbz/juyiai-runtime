@@ -105,15 +105,28 @@ export async function executeOffline({ store, command, inputs, signal, checkActi
 // A process-wide FIFO. The admission layer already bounds the number of callers.
 // Hand off directly: a newly arriving task cannot steal a released permit.
 export class ComputePool {
-  #free
+  #active = 0
+  #limit
   #queue = new Set()
-  constructor(limit) {
+  constructor(limit) { this.resize(limit) }
+  get active() { return this.#active }
+  get limit() { return this.#limit }
+  resize(limit) {
     if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError('compute limit')
-    this.#free = limit
+    this.#limit = limit
+    this.#drain()
+  }
+  #drain() {
+    while (this.#active < this.#limit && this.#queue.size) {
+      const next = this.#queue.values().next().value
+      this.#queue.delete(next)
+      this.#active++
+      next()
+    }
   }
   async run(signal, work) {
     signal?.throwIfAborted()
-    if (this.#free) this.#free--
+    if (this.#active < this.#limit) this.#active++
     else await new Promise((resolve, reject) => {
       const start = performance.now()
       const abort = () => { this.#queue.delete(grant); reject(signal.reason) }
@@ -130,14 +143,14 @@ export class ComputePool {
       signal?.throwIfAborted()
       return await work()
     } finally {
-      const next = this.#queue.values().next().value
-      if (next) { this.#queue.delete(next); next() }
-      else this.#free++
+      this.#active--
+      this.#drain()
     }
   }
 }
 
-const hostCompute = new ComputePool(3)
+export const defaultComputeLimit = 3
+export const hostCompute = new ComputePool(defaultComputeLimit)
 
 export async function runProgram(request, profile) {
   const { command, store, inputs, checkActive, mayStartTurn, signal } = request
