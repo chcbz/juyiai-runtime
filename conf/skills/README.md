@@ -49,3 +49,7 @@ the processor; the Bridge does not call `resize` or interpret dimensions or
 background. Only the selected result is submitted. A local retry reuses the
 same source. The original opaque picture is not recolored; use the image
 model for semantic background changes. This is not a production release receipt.
+
+## 视频制作与 B 站投稿（候选，未启用）
+
+`video-create` 与 `bilibili-publish` 是独立的 INSTRUCTION 技能源码，分别含离线制片、离线素材检查脚本，不含账号、登录态或联网投稿执行器。制片只交付文件；投稿只消费已授权版本并交回核实的公开链接。两者均不直接发消息。安装说明不能替代 Runtime 制作环境、投稿适配器、用户授权或远端回执。目前 `ToolResultActions` 只接受 `message-send` 文本成果，不能直接将这两项填到 `resultSkill` 中。
