@@ -26,17 +26,36 @@ def trusted(path):
     return path
 
 
-def approval(config, body):
+def approval_path(config, body):
     require(sha(body['operation']) and sha(body['sourceSha']))
-    path = Path(config['editorial']['approvals'])/(body['operation']+'.json')
-    raw = trusted(path).read_bytes()
+    key = 'issue-'+body['sourceSha'] if config['editorial'].get('preapprovedIssues') is True else body['operation']
+    return Path(config['editorial']['approvals'])/(key+'.json')
+
+
+def approval(config, body, *, claim=False):
+    require(sha(body['operation']) and sha(body['sourceSha']))
+    raw = trusted(approval_path(config,body)).read_bytes()
     record = json.loads(raw)
     verify_record(config,body,record)
+    if config['editorial'].get('preapprovedIssues') is True:
+        # A source is consumed exactly once, including across crashes or new task IDs.
+        receipt = private(Path(config['state']),True)/('issue-'+body['sourceSha']+'.json')
+        binding = dict(operation=body['operation'],approvalSha=digest(raw))
+        if claim:
+            try:
+                store(receipt,binding)
+            except FileExistsError:
+                raise ValueError('issue already claimed') from None
+        require(private(receipt).read_bytes()==encode(binding))
     return record, digest(raw)
 
 
 def verify_record(config,body,record):
-    require(all(record[k] == body[k] for k in ('operation', 'sourceSha')))
+    require(record['sourceSha']==body['sourceSha'])
+    if config['editorial'].get('preapprovedIssues') is True:
+        require(record['scope']=='single-issue' and 'operation' not in record)
+    else:
+        require(sha(body['operation']) and record['operation']==body['operation'] and 'scope' not in record)
     require(all(record[k] == config[k] for k in ('mid', 'publicationSha')))
     require(now() < record['until'] <= config['until'])
     require(all(record[k] is True for k in ('factChecked','rightsCleared','publicNarration','original','noReprint')))
@@ -90,7 +109,7 @@ def prepare(config, request, folder):
     if doc == {'items':[]}:
         return {'status':'REJECTED'}
     require(set(doc)=={'title','coverTitle','items'} and type(doc['items']) is list and 0<len(doc['items'])<=60)
-    record, pin = approval(config,request)
+    record, pin = approval(config,request,claim=True)
     require(len(record['items'])==len(doc['items']))
     title = text(doc['title'],80)
     cover = text(doc['coverTitle'],18)

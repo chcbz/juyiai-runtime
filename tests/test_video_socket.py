@@ -70,7 +70,11 @@ class VideoSocket(unittest.TestCase):
         self.ingest(False)
 
     def test_activated_socket(self):
-        self.ingest()
+        self.config['editorial']['preapprovedIssues']=True
+        self.file.write_text(json.dumps(self.config))
+        del self.record['operation']
+        self.record['scope']='single-issue'
+        self.ingest();self.ingest()
         path=str(self.base/'v.sock')
         listener=socket.socket(socket.AF_UNIX)
         self.addCleanup(listener.close)
@@ -98,6 +102,8 @@ os.execv(sys.executable,[sys.executable,'-I',*sys.argv[2:]])'''
         self.assertEqual(call('submit',materialSha=reply['materialSha'])[0],409)
         self.assertFalse((self.base/'state'/self.operation/'submit.json').exists())
         self.assertEqual(call('render',content=self.content)[0],409)
+        self.binding['operation']=sha(os.urandom(24))
+        self.assertEqual(call('render',content=self.content)[1]['status'],'REJECTED')
         folder=self.base/'exports'/self.operation
         video=(folder/'video.mp4').read_bytes()
         self.assertEqual(sha(video),json.loads((folder/'media.json').read_bytes())['files']['video.mp4'])

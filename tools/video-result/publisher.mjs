@@ -27,13 +27,20 @@ export function verifyDraft(plan,d,token){
   need(d.cover43 && d.cover43!==d.cover && d.creation_statement?.id===1)
   need(d.videos.length===1 && !!token && d.videos[0].filename===token)
 }
+// Prior issues may share a series title. Unknown/missing identifiers still block submission.
+export function conflicts(a,plan){
+  const marker=plan.description.match(/制作编号：[0-9a-f]{20}$/u)?.[0]
+  need(marker)
+  if(a.desc?.includes(marker))return true
+  return a.title===plan.title && !/制作编号：[0-9a-f]{20}$/u.test(a.desc??'')
+}
 export function reconcile(job,plan,click,rows){
   need(click.materialSha===job.materialSha && click.mid===job.mid && click.operation===job.operation)
-  const hits=rows.filter(a=>a.title===plan.title)
+  const hits=rows.filter(a=>conflicts(a,plan))
   if(!hits.length)return null
   const [a]=hits
   need(hits.length===1 && numeric(String(a.aid)) && /^BV[a-zA-Z0-9]{10}$/.test(a.bvid))
-  need(a.desc===plan.description && a.ctime*1000>=click.at-5000 && a.ctime*1000<=job.deadline)
+  need(a.title===plan.title && a.desc===plan.description && a.ctime*1000>=click.at-5000 && a.ctime*1000<=job.deadline)
   if(a.state!==0)return null
   return {aid:String(a.aid),bvid:a.bvid,title:plan.title}
 }
@@ -114,7 +121,13 @@ export async function publish(job,config,browser,viewer=browser){
     need(Date.now()<job.deadline && job.deadline<=config.until && job.mid===config.mid && job.publicationSha===config.publicationSha)
     need(JSON.stringify(read(configFile))===JSON.stringify(config))
     if(verb==='submit' && config.editorial){
-      const raw=fs.readFileSync(join(config.editorial.approvals,job.operation+'.json'))
+      const single=config.editorial.preapprovedIssues===true
+      const key=single?'issue-'+job.sourceSha:job.operation
+      const raw=fs.readFileSync(join(config.editorial.approvals,key+'.json'))
+      if(single){
+        const claim=read(join(config.state,key+'.json'))
+        need(claim.operation===job.operation && claim.approvalSha===hash(raw))
+      }
       const sources=fs.readFileSync(join(config.inputs,job.operation,'sources.json'))
       need(hash(sources)===proof.sourcesSha && JSON.parse(sources).approvalSha===hash(raw) && JSON.parse(raw).until>Date.now())
     }
@@ -150,14 +163,14 @@ export async function publish(job,config,browser,viewer=browser){
     if(!await verifyPlayback(viewer,work,job.mid))return pending
     check();return {...intent,...work,status:'PUBLIC',bound:true,playable:true}
   }
-  need(!fs.existsSync(file) && !(await drafts()).length && !(await archives()).some(a=>a.title===plan.title))
+  need(!fs.existsSync(file) && !(await drafts()).length && !(await archives()).some(a=>conflicts(a,plan)))
   for(const [name,sha] of Object.entries(proof.files))need(hash(fs.readFileSync(join(folder,name)))===sha)
   const page=await ctx.newPage(),upload=origin+'/platform/upload/video/frame'
   await page.goto(upload,{waitUntil:'domcontentloaded'})
   need(new URL(page.url()).origin===origin);check()
   await populate(page,folder,plan);await verifyEditor(page,plan);await owner()
   const [response]=await Promise.all([page.waitForResponse(r=>r.url().split('?')[0]===origin+'/x/vupre/web/draft/add' && r.request().method()==='POST'),
-    page.locator('.submit-draft').filter({hasText:'存草稿'}).click()])
+    page.getByText('存草稿',{exact:true}).click()])
   need((await response.json()).code===0)
   const token=response.request().postDataJSON().videos[0].filename
   const matches=await drafts();need(matches.length===1 && numeric(String(matches[0].id)))
@@ -166,9 +179,9 @@ export async function publish(job,config,browser,viewer=browser){
   await page.goto(upload+'?type=draft&draftId='+id,{waitUntil:'domcontentloaded'})
   await verifyEditor(page,plan);verifyDraft(plan,await view(),token)
   need(new URL(page.url()).origin===origin && new URL(page.url()).searchParams.get('draftId')===id)
-  need(!(await archives()).some(a=>a.title===plan.title));await owner()
+  need(!(await archives()).some(a=>conflicts(a,plan)));await owner()
   record(file,{...intent,at:Date.now(),id,tokenSha:hash(token)})
-  check();await page.locator('.submit-add').filter({hasText:'立即投稿'}).click({timeout:5000})
+  check();await page.getByText('立即投稿',{exact:true}).click({timeout:5000})
   await page.waitForTimeout(6000) // Never click again, including on dialogs.
   return pending
 }

@@ -46,6 +46,27 @@ class Editorial(unittest.TestCase):
         self.approval.write_bytes(ad.encode(self.record))
         self.request=dict(verb='render',operation=self.op,sourceSha=self.record['sourceSha'],content=content,deadline=self.config['until'])
 
+    def test_single_issue_binding(self):
+        self.config['editorial']['preapprovedIssues']=True
+        path=ed.approval_path(self.config,self.request)
+        path.write_bytes(ad.encode(self.record))
+        with self.assertRaises(KeyError): ed.approval(self.config,self.request,claim=True)
+        del self.record['operation']
+        self.record['scope']='single-issue'
+        path.write_bytes(ad.encode(self.record))
+        with self.assertRaises(FileNotFoundError): ed.approval(self.config,self.request)
+        old=os.umask(0o077)
+        try: ed.approval(self.config,self.request,claim=True)
+        finally: os.umask(old)
+        ed.approval(self.config,self.request)
+        other=dict(self.request,operation='b'*64)
+        for claim in (True,False):
+            with self.assertRaises(ValueError): ed.approval(self.config,other,claim=claim)
+        path.write_bytes(ad.encode(dict(self.record,tags=['修改'])))
+        with self.assertRaises(ValueError): ed.approval(self.config,self.request)
+        path.unlink()
+        with self.assertRaises(FileNotFoundError): ed.approval(self.config,self.request)
+
     def test_no_news_no_speech(self):
         content='{"items":[]}'
         with patch.object(ed,'synthesize') as voice:

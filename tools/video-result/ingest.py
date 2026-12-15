@@ -49,8 +49,8 @@ def ingest(config, bundle, expected):
     raw=trusted(bundle/'approval.json').read_bytes()
     require(digest(raw)==expected)
     record=json.loads(raw)
-    operation=record['operation']
-    require(sha(operation) and sha(record['sourceSha']))
+    operation=record.get('operation')
+    require(sha(record['sourceSha']))
     brief=trusted(bundle/'brief.txt').read_bytes()
     verify_record(config,dict(operation=operation,sourceSha=digest(brief)),record)
     rows=json.loads(brief)['items']
@@ -71,7 +71,8 @@ def ingest(config, bundle, expected):
         with trusted(bundle/name).open('rb') as stream:
             publish_file(Path(editorial['assets'])/name,key,stream)
     verify_record(config,dict(operation=operation,sourceSha=digest(brief)),record)
-    publish_file(Path(editorial['approvals'])/(operation+'.json'),expected,io.BytesIO(raw))
+    key='issue-'+record['sourceSha'] if editorial.get('preapprovedIssues') is True else operation
+    publish_file(Path(editorial['approvals'])/(key+'.json'),expected,io.BytesIO(raw))
     return len(files)
 
 

@@ -13,6 +13,10 @@ test('reconcile only one matching public issue created after the sealed click',(
   const job={materialSha:'a'.repeat(64),operation:'b'.repeat(64),mid:'123',deadline:20000}
   const click={...job,at:10000},row={title:plan.title,desc:plan.description,aid:11,bvid:'BV1234567890',ctime:11,state:0}
   assert.equal(reconcile(job,plan,click,[row]).aid,'11')
+  const old={...row,desc:'制作编号：'+'a'.repeat(20),ctime:1}
+  assert.equal(reconcile(job,plan,click,[old]),null)
+  assert.equal(reconcile(job,plan,click,[old,row]).aid,'11')
+  assert.throws(()=>reconcile(job,plan,click,[{...row,title:'其他'}]))
   assert.equal(reconcile(job,plan,click,[]),null)
   assert.equal(reconcile(job,plan,click,[{...row,state:1}]),null)
   for(const patch of [{desc:'other'},{ctime:1},{ctime:30},{aid:0},{bvid:'bad'}])assert.throws(()=>reconcile(job,plan,click,[{...row,...patch}]))
