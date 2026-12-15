@@ -1,6 +1,6 @@
 # 视频事项宿主交接（候选，未部署）
 
-`international-video.seed.json` 是**新**兵工坊工具的 idea 模板，不是已发布工具。默认使用 content-research 的 broadcast 格式，发布时由本人选择承办 Agent 并确认技能已安装且已获联网检索授权，不覆盖文字工具，不复用旧授权。定时任务只创建事项；`bilibili-publish` 是事项结果动作。检索方只交简报，不接触 MID、收件人、浏览器或配置。没有可靠更新或授权不足的简报应拒绝制片，不能用旧作品填补，也不回退发文字。
+`international-video.seed.json` 是**新**兵工坊工具的建稿材料，不能原样作为 idea 模板提交。先取出 `skillKey`（`content-research`），用其余字段作为 `my-tools/ideas` 的 `template`，保留 `schedulePersona` 和 `resultSkill`。确认承办 Agent 已安装技能且已获联网检索授权，再将 `agentId` 与取出的 `skillKey` 加回 `document` 保存草稿。回读核对版本与内容后再发布，不覆盖文字工具，不复用旧授权。默认使用 content-research 的 broadcast 格式。定时任务只创建事项；`bilibili-publish` 是事项结果动作。检索方只交简报，不接触 MID、收件人、浏览器或配置。没有可靠更新或授权不足的简报应拒绝制片，不能用旧作品填补，也不回退发文字。
 
 ## 安装边界
 
