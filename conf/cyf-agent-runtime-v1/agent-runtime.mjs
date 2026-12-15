@@ -42,6 +42,7 @@ export async function runUnifiedRuntime({ config, apiOrigin, instanceId = random
   heartbeatIntervalMs = 30000, waitFn = wait, createControl = createHostingControlServer } = {}) {
   const { hostSkillSlots: slots, SkillExecutionSlots } = await import('../codex-bridge/skill-conversation.mjs');
   const { hostCompute: pool, defaultComputeLimit } = await import('../codex-bridge/program-executor.mjs');
+  const { probeInstalledToolchain } = await import('../codex-bridge/native-document-toolchain.mjs');
   const base = new SkillExecutionSlots();
   const defaults = { total: base.limit, agent: base.agentLimit, program: base.programLimit, compute: defaultComputeLimit };
   let limits, updatedAt, rejected = false;
@@ -95,6 +96,7 @@ export async function runUnifiedRuntime({ config, apiOrigin, instanceId = random
           rejected = true;
         }
         await adapters.heartbeat();
+        if (!signal.aborted) probeInstalledToolchain();
         // Observation only: no credentials, business payloads or authority. A failed write
         // cannot stop healthy channels; the external monitor detects stale/missing evidence.
         if (adapters.health) {

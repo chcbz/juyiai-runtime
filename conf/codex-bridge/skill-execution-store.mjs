@@ -134,6 +134,12 @@ export class SkillExecutionStore {
     writePrivate(path, bytes); syncDirectory(directory); syncDirectory(inputs)
     return `/inputs/.tool-results/${name}`
   }
+  verifyToolFile(name, expected) {
+    if (!skillId(name) || expected?.outputId !== name) fail('SKILL_STORE_KEY_INVALID')
+    const directory = resolve(this.directory, 'inputs', '.tool-results')
+    privateDirectory(directory)
+    verifyPrivateBlob(resolve(directory, name), expected)
+  }
   readBlob(name, expected) {
     if (!skillId(name)) fail('SKILL_STORE_KEY_INVALID')
     privateDirectory(resolve(this.directory, 'outputs'))

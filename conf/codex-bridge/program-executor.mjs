@@ -2,7 +2,7 @@
 import { spawn } from 'node:child_process'
 import { closeSync, openSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { nativeToolchainMountArgs, validateNativeExecutionToolchain } from './native-execution-profile.mjs'
+import { nativeToolchainMountArgs, prepareProgramToolchain, validateNativeExecutionToolchain } from './native-execution-profile.mjs'
 import { verifyBwrapIdentity } from './isolated-engine-profile.mjs'
 import { NATIVE_PROGRAM_POLICY, skillId, skillDigest, skillHash } from './skill-executor.mjs'
 import { validateNativeOutputSnapshot } from './native-output-format.mjs'
@@ -71,7 +71,11 @@ export async function executeOffline({ store, command, inputs, signal, checkActi
       !interpreter || p.mode !== 'program' || p.entry !== interpreter[0] || typeof p.text !== 'string' ||
       typeof p.source !== 'string' || !p.source.trim() || Buffer.byteLength(p.source) > 32768 ||
       Object.keys(p).sort().join(',') !== 'entry,language,mode,source,text') throw failure()
-  const toolchain = validateNativeExecutionToolchain(profile.nativeToolchain)
+  const started = performance.now()
+  const prepared = prepareProgramToolchain(profile.nativeToolchain)
+  const toolchain = prepared === profile.nativeToolchain ? prepared : validateNativeExecutionToolchain(await prepared)
+  checkActive()
+  console.info(JSON.stringify({ event: 'native-toolchain-timing', phase: 'program-guard', durationMs: performance.now()-started, refreshed: prepared !== profile.nativeToolchain }))
   verifyBwrapIdentity(profile.bwrap)
   if (!toolchain.files.some(f => f.sandboxPath === interpreter[1])) throw failure()
   const byRef = new Map(inputs.map(input => [input.inputRef, input]))

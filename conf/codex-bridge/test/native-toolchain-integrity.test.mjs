@@ -55,3 +55,25 @@ test('full verification renews the original frozen handle after external hard-li
   assert.notEqual(validateNativeExecutionToolchain(original), original, 'mode drift cannot refresh the old handle')
   writeFileSync(f.path, 'evil');assert.throws(()=>validateNativeExecutionToolchain(original),/TOOLCHAIN_DRIFT/)
 })
+
+test('programs share a worker on link drift; heartbeat renews only checked bytes', async t => {
+  const { prepareProgramToolchain, probeNativeToolchain } = await import('../native-execution-profile.mjs')
+  const f = fixture(t)
+  // Use a link outside the verification boundary to change only file ctime.
+  const bound = await validateNativeExecutionToolchainAsync(f.toolchain)
+  const outside = mkdtempSync(resolve(tmpdir(), 'native-extra-'))
+  t.after(() => rmSync(outside, {recursive:true,force:true}))
+  const extra = resolve(outside, 'extra')
+  linkSync(f.path, extra)
+  const active = prepareProgramToolchain(bound)
+  assert.ok(active instanceof Promise)
+  assert.equal(prepareProgramToolchain(bound), active)
+  await active
+  assert.equal(prepareProgramToolchain(bound), bound)
+  unlinkSync(extra)
+  await probeNativeToolchain(bound)
+  assert.equal(prepareProgramToolchain(bound), bound)
+  writeFileSync(f.path, 'evil')
+  await assert.rejects(probeNativeToolchain(bound), /TOOLCHAIN_DRIFT/)
+  await assert.rejects(prepareProgramToolchain(bound), /TOOLCHAIN_DRIFT/)
+})

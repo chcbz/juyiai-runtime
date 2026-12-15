@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import { createHash } from 'node:crypto'
 import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
+import { lstat } from 'node:fs/promises'
 import { basename, dirname, resolve, sep } from 'node:path'
 import { canonicalSha256 } from './chat-runtime.mjs'
 import { skillPackageTreeDigest } from './skill-manifest.mjs'
@@ -85,13 +86,14 @@ const sameState = (left, right) => left.length === right.length && left.every((r
 // Only a frozen, fully attested handle has a proof. Its ancestor boundary can
 // change only if a checked path changes. Re-stat every entry, without rebuilding
 // the path set, sorting or serializing two copies on the execution thread.
+const matchesRow = (row, s) => s.dev === row[1] && s.ino === row[2] && s.size === row[3] && s.mtimeNs === row[4] &&
+  s.ctimeNs === row[5] && s.mode === row[6] && s.uid === row[7] && s.gid === row[8]
 const stillVerified = toolchain => {
   const proof = verifiedToolchains.get(toolchain)
   if (!proof) return false
   for (const row of proof) {
     const s = lstatSync(row[0], { bigint: true })
-    if (s.dev !== row[1] || s.ino !== row[2] || s.size !== row[3] || s.mtimeNs !== row[4] ||
-        s.ctimeNs !== row[5] || s.mode !== row[6] || s.uid !== row[7] || s.gid !== row[8]) return false
+    if (!matchesRow(row, s)) return false
   }
   return true
 }
@@ -134,11 +136,14 @@ export const validateNativeExecutionToolchain = toolchain => {
   // another hard-link name without changing the mounted bytes. Only the full
   // verifier above (never the quote path) may renew its proof, and only when
   // the original path, inode, mtime, permissions and ownership remain identical.
+  renewProof(toolchain, after)
+  verifiedToolchains.set(result, after)
+  return result
+}
+function renewProof(toolchain, after) {
   const previous = verifiedToolchains.get(toolchain)
   if (previous && previous.length === after.length && previous.every((row, i) =>
     row.every((value, k) => k === 5 || value === after[i][k]))) verifiedToolchains.set(toolchain, after)
-  verifiedToolchains.set(result, after)
-  return result
 }
 
 // Relative paths survive staging -> canonical app publication. The manifest is
@@ -178,6 +183,43 @@ if (!isMainThread && workerData?.kind === 'native-toolchain-verify') {
     const toolchain = validateNativeExecutionToolchain(workerData.toolchain)
     parentPort.postMessage({ toolchain, verification: verifiedToolchains.get(toolchain) })
   } catch (error) { parentPort.postMessage({ code: error.code || 'NATIVE_EXECUTION_TOOLCHAIN_REQUIRED' }) }
+}
+
+// Coalesce only handles that were verified and frozen by this process. Never
+// attach proof from an untrusted/mutable input or from another installation.
+const refreshes = new WeakMap()
+export function refreshNativeToolchain(toolchain) {
+  if (!verifiedToolchains.has(toolchain)) return validateNativeExecutionToolchainAsync(toolchain)
+  if (refreshes.has(toolchain)) return refreshes.get(toolchain)
+  const started = performance.now()
+  const pending = validateNativeExecutionToolchainAsync(toolchain).then(result => {
+    renewProof(toolchain, verifiedToolchains.get(result))
+    return result
+  }).finally(() => {
+    refreshes.delete(toolchain)
+    console.info(JSON.stringify({event:'native-toolchain-timing', phase:'worker-recheck', durationMs:performance.now()-started}))
+  })
+  refreshes.set(toolchain, pending)
+  return pending
+}
+
+// This asynchronous heartbeat hint never authorizes execution. The launch guard
+// still checks every file and ancestor synchronously, including after a worker.
+export async function probeNativeToolchain(toolchain) {
+  const proof = verifiedToolchains.get(toolchain)
+  if (!proof || refreshes.has(toolchain)) return
+  for (let i = 0; i < proof.length; i += 32) {
+    const batch = proof.slice(i, i + 32)
+    const stats = await Promise.all(batch.map(row => lstat(row[0], { bigint: true })))
+    if (verifiedToolchains.get(toolchain) !== proof) return
+    if (batch.some((row, index) => !matchesRow(row, stats[index]))) {
+      await refreshNativeToolchain(toolchain)
+      return
+    }
+  }
+}
+export function prepareProgramToolchain(toolchain) {
+  return stillVerified(toolchain) ? toolchain : refreshNativeToolchain(toolchain)
 }
 
 // Public model metadata is operator-owned configuration, never a skill payload.

@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, realpathSync, lstatSync, existsSync } from 'node:fs'
 import { basename, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { readNativeToolchainImage, validateNativeExecutionToolchain, validateNativeExecutionToolchainAsync } from './native-execution-profile.mjs'
+import { probeNativeToolchain, readNativeToolchainImage, validateNativeExecutionToolchain, validateNativeExecutionToolchainAsync } from './native-execution-profile.mjs'
 
 export const DOCUMENT_MIMES = Object.freeze(['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'])
 export const DOCUMENT_PROBE = '/usr/lib/cyf-documents/document_probe.py'
@@ -121,6 +121,13 @@ if (!isMainThread && workerData?.kind === 'native-toolchain-image-load') {
   } catch (error) { parentPort.postMessage({ code: error.code || 'NATIVE_TOOLCHAIN_IMAGE_REQUIRED' }) }
 }
 
+let installed, probing
+export function probeInstalledToolchain() {
+  if (!installed || probing) return
+  probing = probeNativeToolchain(installed).catch(() => {
+    console.warn(JSON.stringify({event:'native-toolchain-probe-failed'}))
+  }).finally(() => { probing = null })
+}
 const loadSharedToolchain = () => new Promise((resolve, reject) => {
   const worker = new Worker(new URL(import.meta.url), { execArgv: [], workerData: { kind: 'native-toolchain-image-load' } })
   let result
@@ -133,6 +140,7 @@ const loadSharedToolchain = () => new Promise((resolve, reject) => {
     const started = performance.now()
     try {
       const toolchain = await validateNativeExecutionToolchainAsync(result.toolchain)
+      installed = toolchain
       resolve(Object.freeze({ toolchain, documentFailure: result.documentFailure, browserFailure: result.browserFailure }))
     } catch (error) { reject(error) }
     finally { console.info(JSON.stringify({ event: 'native-toolchain-timing', phase: 'final-verification', durationMs: performance.now() - started })) }

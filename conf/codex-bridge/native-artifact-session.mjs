@@ -12,7 +12,7 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 const syncDir = path => { const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW); try { fsyncSync(fd) } finally { closeSync(fd) } }
 const recoverableSource = code => ['ENOENT', 'ELOOP', 'ENOTDIR', 'NATIVE_ARTIFACT_PATH_INVALID', 'NATIVE_ARTIFACT_SOURCE_INVALID', 'NATIVE_ARTIFACT_SOURCE_CHANGED', 'NATIVE_OUTPUT_FORMAT_INVALID', 'NATIVE_OUTPUT_FORMAT_UNSUPPORTED'].includes(code)
 export const nativeArtifactTools = Object.freeze([
-  { type: 'function', name: 'artifact_stage', description: 'Freeze an actual file under /outputs as an execution-private candidate. This does not publish it to the user.', inputSchema: { type: 'object', properties: { path: { type: 'string' }, displayName: { type: 'string' }, mediaTypeHint: { type: 'string' } }, required: ['path', 'displayName', 'mediaTypeHint'], additionalProperties: false } },
+  { type: 'function', name: 'artifact_stage', description: 'Freeze only a new or modified draft under /outputs. If a tool already returned artifactRef, select that reference directly; its read-only path is not a draft. This does not publish it to the user.', inputSchema: { type: 'object', properties: { path: { type: 'string' }, displayName: { type: 'string' }, mediaTypeHint: { type: 'string' } }, required: ['path', 'displayName', 'mediaTypeHint'], additionalProperties: false } },
   { type: 'function', name: 'result_propose', description: 'Submit the reply data required by outputs.dataSchema and select any already staged artifactRefs. Required before ending every successful turn, including pure-text answers, clarification questions and preview-only deliveries. For zero files use artifactRefs: []; still submit the declared data. A plain final message does not submit structured data. This requirement also applies when the user says not to accept yet. This does not accept, settle payment or archive a task, and is not an API completion receipt.', inputSchema: { type: 'object', properties: { summary: { type: 'string' }, artifactRefs: { type: 'array', items: { type: 'string' } }, data: {} }, required: ['summary', 'artifactRefs', 'data'], additionalProperties: false } }
 ])
 
@@ -27,7 +27,7 @@ export function nativeArtifactOutputTools(outputs) {
       ? { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, data,
         artifactRefs: { ...tool.inputSchema.properties.artifactRefs, uniqueItems: true,
           ...(artifactsRequired ? { minItems: 1 } : {}), ...(multiple ? {} : { maxItems: 1 }),
-          description: 'Use artifactRef values returned by artifact_stage, not file paths or display names.' } } } }
+          description: 'Use artifactRef values returned by tools or artifact_stage, not file paths or display names.' } } } }
       : tool)
 
 }
@@ -104,6 +104,18 @@ export class NativeArtifactSession {
     if (ctx.tool === 'result_propose') return this._propose(key, requestSha256, args, binding)
     if (Object.keys(args).sort().join(',') !== 'displayName,mediaTypeHint,path' || typeof args.displayName !== 'string' || !args.displayName.trim()
         || /[\u0000-\u001f\u007f]/u.test(args.displayName) || !this.command.outputs.mimeTypes.includes(args.mediaTypeHint)) fail('NATIVE_TOOL_ARGUMENTS_INVALID', true)
+    // Resolve only a host-issued reference in this execution, never a caller-supplied filesystem path.
+    const ref = typeof args.path === 'string' && /^(?:\/inputs\/\.tool-results\/)?(output_[a-f0-9]{64})$/.exec(args.path)?.[1]
+    if (ref) {
+      const artifact = this.store.read(`artifact-${ref}`)
+      if (artifact?.outputId !== ref || artifact.contentMimeType !== args.mediaTypeHint) fail('NATIVE_ARTIFACT_PATH_INVALID', true)
+      if (args.path !== ref) this.store.verifyToolFile(ref, artifact)
+      this.store.verifyBlob(ref, artifact)
+      this.requireBoundTurn(ctx)
+      const reply = { artifactRef: ref, ...artifact, state: 'SNAPSHOTTED' }
+      this.store.write(key, { phase: 'DONE', requestSha256, reply })
+      return reply
+    }
     const started = { phase: 'STARTED', requestSha256 }
     this.store.write(key, started)
     let snapshot

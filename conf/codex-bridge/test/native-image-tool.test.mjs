@@ -171,6 +171,15 @@ for (const [kind, op] of [['TASK', 'generate'], ['PRIVATE', 'edit']]) test(`${ki
       const call = (tool, callId, args) => options.nativeExecution.callTool({ ...base, tool, callId, arguments: args })
       const raw = await call(`native_image_${op}`, 'generate', { prompt: 'synthetic', ...(op === 'edit' ? { inputRefs: ['image1'] } : {}) })
       assert.equal(raw.path, `/inputs/.tool-results/${raw.artifactRef}`)
+      const repeat = { path: raw.path, displayName: 'alias.png', mediaTypeHint: 'image/png' }
+      for (const [id,path] of [['alias',raw.path],['alias',raw.path],['ref',raw.artifactRef]]) {
+        const same = await call('artifact_stage', id, { ...repeat, path })
+        assert.equal(same.artifactRef, raw.artifactRef)
+        assert.equal(same.displayName, raw.displayName)
+      }
+      await assert.rejects(call('artifact_stage', 'alias', {...repeat,displayName:'other.png'}), /CALL_CONFLICT/)
+      await assert.rejects(call('artifact_stage', 'foreign', {...repeat,path:'/inputs/.tool-results/output_'+'f'.repeat(64)}), /PATH_INVALID/)
+      await assert.rejects(call('artifact_stage', 'escape', {...repeat,path:raw.path+'/../x'}), /PATH_INVALID/)
       const input = resolve(inputDir, raw.path.slice('/inputs/'.length)), output = resolve(options.draftsDirectory, 'resized.png')
       assert.deepEqual(readFileSync(input), original)
       const args = ['--input', input, '--output', output, '--background', 'white']
