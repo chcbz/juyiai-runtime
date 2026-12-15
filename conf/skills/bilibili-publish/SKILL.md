@@ -16,4 +16,4 @@ metadata:
 
 ## 当前可用范围：离线素材检查
 
-在只读隔离输入中使用 Python 3.11、PyAV、Pillow 执行 `python3 <技能目录>/scripts/preflight.py /inputs/movie /inputs/binding.json`。只处理本次绑定的横版信息卡成果。由宿主单独提供 `expectedMid`（数字字符串）及 `files`（`media.json`、`cover.jpg`、`video.mp4` 到已提交 SHA-256 的映射）。不得从故事、文案或素材目录生成绑定。`LOCAL_MEDIA_ONLY` 只证明本地文件和媒体规格匹配，不证明有权限、账号已登录或草稿已创建。无宿主投稿能力时到此停止。
+在只读隔离输入中使用 Python 3.11、PyAV、Pillow 执行 `python3 <技能目录>/scripts/preflight.py /inputs/movie /inputs/binding.json`。只处理本次绑定的横版动画成果。由宿主单独提供 `expectedMid`（数字字符串）及 `files`（`media.json`、`cover.jpg`、`cover-4x3.jpg`、`timeline.json`、`subtitles.srt`、`video.mp4` 到已提交 SHA-256 的映射）。不得从故事、文案或素材目录生成绑定。`LOCAL_MEDIA_ONLY` 只证明本地文件和媒体规格匹配，不证明有权限、账号已登录或草稿已创建。无宿主投稿能力时到此停止。
