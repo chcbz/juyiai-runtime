@@ -166,6 +166,9 @@ for (const [kind, op] of [['TASK', 'generate'], ['PRIVATE', 'edit']]) test(`${ki
     return { async startOrResumeThread() { return { threadId: 'thread' } }, async runTurn({ onAccepted, policy }) {
       assert.equal(policy.outputSchema.type, 'object')
       assert.ok(!policy.developerInstructions.includes('result_propose'))
+      assert.match(policy.developerInstructions, /call it as your first tool, not a shell command/)
+      assert.match(policy.developerInstructions, /Inspect missing details/)
+      assert.match(policy.developerInstructions, /For actual local processing only:/)
       const turn = { threadId: 'thread', turnId: 'turn' }; onAccepted(turn)
       const base = { ...turn, executionId: command.executionId }
       const call = (tool, callId, args) => options.nativeExecution.callTool({ ...base, tool, callId, arguments: args })

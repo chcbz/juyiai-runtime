@@ -47,9 +47,10 @@ test('native adapter fixes neutral cwd and named execution permissions and accep
     const params = f.sent.find(x => x.method === 'turn/start').params
     assert.equal(params.permissions, 'native-execution'); assert.equal(params.sandboxPolicy, undefined)
     f.event('item/commandExecution/outputDelta', { threadId: 'thread1', turnId: 'turn1', itemId: 'item1', delta: 'SECRET' })
-    f.event('item/completed', { threadId: 'thread1', turnId: 'turn1', item: { id: 'item1', type: 'commandExecution', status: 'completed' } })
+    f.event('item/completed', { threadId: 'thread1', turnId: 'turn1', item: { id: 'item1', type: 'commandExecution', status: 'completed', commandActions: [{ type: 'read', path: 'SECRET' }] } })
+    f.event('item/completed', { threadId: 'thread1', turnId: 'turn1', item: { id: 'item2', type: 'commandExecution', status: 'failed', commandActions: [{ type: 'SECRET' }] } })
     completed(f); assert.equal((await running).finishReason, 'completed')
-    assert.equal(events.length, 2); assert.ok(!JSON.stringify(events).includes('SECRET'))
+    assert.deepEqual(events.map(e => e.actionKind), [undefined, 'read', 'other']); assert.ok(!JSON.stringify(events).includes('SECRET'))
   } finally { f.adapter.close() }
 })
 

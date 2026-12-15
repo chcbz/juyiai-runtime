@@ -751,7 +751,12 @@ export class AppServerAdapter extends EventEmitter {
           || this.nativeExecution && !['userMessage', 'agentMessage', 'agent_message', 'reasoning', 'plan', 'contextCompaction'].includes(item.type)
           || frame.method !== 'item/started' && frame.method !== 'item/completed') {
         // Progress is not an execution receipt. Do not expose raw command output.
-        this.emit('tool', { threadId: p.threadId, turnId: p.turnId, itemId: item.id || p.itemId, method: frame.method, type: item.type, status: item.status })
+        // Retain a bounded engine-supplied category, never paths, arguments, queries or output.
+        const completedCommand = this.nativeExecution && frame.method === 'item/completed' && item.type === 'commandExecution'
+        const action = completedCommand && Array.isArray(item.commandActions) && item.commandActions.length === 1
+          ? item.commandActions[0]?.type : null
+        this.emit('tool', { threadId: p.threadId, turnId: p.turnId, itemId: item.id || p.itemId, method: frame.method, type: item.type, status: item.status,
+          ...(completedCommand ? { actionKind: ['read', 'listFiles', 'search'].includes(action) ? action : 'other' } : {}) })
       }
     }
     if (frame.id != null || deniedMethods.test(frame.method) && !toolNotification) { this._denyServerRequest(frame); return }
