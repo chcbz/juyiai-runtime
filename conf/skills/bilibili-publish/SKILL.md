@@ -2,7 +2,7 @@
 name: bilibili-publish
 description: 在本人明确授权的 B 站账号上投稿已核验的视频，或只查询原稿审核和公开状态，返回核验后的公开视频链接。
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
 ---
 # B 站投稿与核验
 
@@ -14,6 +14,8 @@ metadata:
 - 草稿须核对账号、成片、封面、文案和声明。仅获草稿授权时到此停止。获公开投稿授权后由宿主按同一意图提交一次。上传完成、点击投稿、已受理、审核中均不等于公开。拒稿或验证失败报告实际状态，不自行改稿重投。
 - 只有宿主同时核实原投稿、发布账号、BV 号及未登录可访问的对应公开作品后，才把平台回执中的公开视频链接作为成果交给后续步骤。不得推测链接、用历史链接代替或返回创作中心地址。消息发送由另行授权的步骤负责，本技能不接触收件信息。
 
-## 当前可用范围：离线素材检查
+## 事项投稿与离线素材检查
 
-在只读隔离输入中使用 Python 3.11、PyAV、Pillow 执行 `python3 <技能目录>/scripts/preflight.py /inputs/movie /inputs/binding.json`。只处理本次绑定的横版动画成果。由宿主单独提供 `expectedMid`（数字字符串）及 `files`（`media.json`、`cover.jpg`、`cover-4x3.jpg`、`timeline.json`、`subtitles.srt`、`video.mp4` 到已提交 SHA-256 的映射）。不得从故事、文案或素材目录生成绑定。`LOCAL_MEDIA_ONLY` 只证明本地文件和媒体规格匹配，不证明有权限、账号已登录或草稿已创建。无宿主投稿能力时到此停止。
+定时工具须单独声明 bilibili-publish。本人 Runtime 经专属配置领取，先交 video-create 制片和校验；只有 seal 成功后可向已授权的本地适配器提交一次。CHECK 只查原稿，后台与匿名公开证据一致才回传 BV 号，链接由 API 构造交给 message-send。技能包本身不含浏览器登录态，不替代适配器或授予发布权限。
+
+在只读隔离输入中使用 Python 3.11、PyAV、Pillow 执行 `python3 <技能目录>/scripts/preflight.py /inputs/movie /inputs/binding.json`。只处理本次绑定的横版视频成果。由宿主单独提供 `expectedMid`（数字字符串）及 `files`（`media.json`、`cover.jpg`、`cover-4x3.jpg`、`timeline.json`、`subtitles.srt`、`video.mp4` 到已提交 SHA-256 的映射）。不得从故事、文案或素材目录生成绑定。`LOCAL_MEDIA_ONLY` 只证明本地文件和媒体规格匹配，不证明有权限、账号已登录或草稿已创建。无宿主投稿能力时到此停止。

@@ -36,13 +36,13 @@ function settings(config, pin) {
 
 // The desktop adapter binds its one-use session to (operation, sender, account). Probe without content.
 // Recheck the socket inode between the probe and send. No redirection, shell, credentials or TCP fallback.
-function socketIdentity(path) {
+export function socketIdentity(path) {
   const parent=dirname(path), dir=lstatSync(parent), file=lstatSync(path), uid=process.geteuid()
   if (realpathSync(path)!==path || !dir.isDirectory() || dir.uid!==uid || (dir.mode & 0o077)
       || !file.isSocket() || file.uid!==uid || (file.mode & 0o077)) fail('NATIVE_MESSAGE_SOCKET_UNSAFE')
   return `${file.dev}:${file.ino}`
 }
-function local(path,verb,data,signal) {
+export function local(path,verb,data,signal) {
   const bytes=Buffer.from(JSON.stringify(data))
   return new Promise((resolve,reject)=>{
     const invalid=()=>reject(new Error('NATIVE_MESSAGE_LOCAL_UNCONFIRMED'))

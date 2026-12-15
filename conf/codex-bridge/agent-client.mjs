@@ -52,6 +52,7 @@ import { hostSkillSlots, SkillConversationLane } from './skill-conversation.mjs'
 import { runProgram } from "./program-executor.mjs"
 import { NATIVE_PROGRAM_POLICY } from "./skill-executor.mjs"
 import { messageDeviceForState, openMessageTools, pollNativeMessages } from './native-message.mjs'
+import { pollNativeVideos } from "./native-video.mjs"
 import { comparePreparedInstructionConfiguration, measureInstalledInstructionConfiguration, measureInstalledScopeConfiguration, compareProspectiveTaskConfiguration, nativeExecutionRequestBinding, runNativeExecution } from './native-execution.mjs'
 import { installedCostProfiles } from './cost-profile-report.mjs'
 import { initializeNativeToolchain } from './native-document-toolchain.mjs'
@@ -5448,6 +5449,7 @@ export async function serviceRuntimeRecovery(state, profile, apiOrigin, sendRepo
       isStable: () => state.runtimeTransport?.reportReady() && state.skillInstallManager.session === skillReplayToken })
   }
   if (confirmed && !processor.paused) pollNativeMessages(state)
+  if (confirmed && !processor.paused) pollNativeVideos(state)
   if (!steady && state.runtimeTransport.ready()) {
     startNativeConversationPoller(profile, state)
     // New executions use the protocol5 native conversation poll, never an image lane.
