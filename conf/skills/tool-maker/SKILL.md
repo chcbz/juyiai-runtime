@@ -2,7 +2,7 @@
 name: tool-maker
 description: 在密议中创建、预览、修改、发布或下架用户自己的聚义工具。默认只保存草稿；区分仅凭码和首页可见，不处理付款。
 metadata:
-  version: "1.6.0"
+  version: "1.6.1"
 ---
 # 工具制作
 
