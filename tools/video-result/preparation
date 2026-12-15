@@ -22,7 +22,7 @@ def exchange(config, request):
     if 'editorial' in config:
         from editorial import approval_path, prepare, review as inspect_movie
         # The issuer may consume brief.json only after the adapter creates the job.
-        if not review and config['editorial'].get('approvalWaitMs',0):
+        if not review and 'program' not in config['editorial'] and config['editorial'].get('approvalWaitMs',0):
             try:
                 if json.loads(request['content']) == {'items':[]}:
                     return {'status':'REJECTED'}

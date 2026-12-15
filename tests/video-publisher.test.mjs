@@ -60,3 +60,17 @@ test('render-only host refuses even an explicit submit before reading files or u
     await assert.rejects(publish({verb:'submit',operation:'1'.repeat(64)},{allowPublicSubmission},null),/unconfirmed publication/)
   }
 })
+test('direct submission binds the original host settings and exclusive issue claim, not an approval file',async()=>{
+  const {checkProgram}=await import('../tools/video-result/publisher.mjs')
+  const {createHash}=await import('node:crypto')
+  const program={original:true,noReprint:true,publicNarration:true}
+  const config={editorial:{program}},raw=Buffer.from(JSON.stringify(config))
+  const job={operation:'a'.repeat(64)},sources={configSha:createHash('sha256').update(raw).digest('hex')}
+  const claim={...job,...sources}
+  checkProgram(config,job,claim,sources,raw)
+  assert.throws(()=>checkProgram(config,job,claim,sources,Buffer.from('changed')))
+  assert.throws(()=>checkProgram(config,job,{...claim,operation:'other'},sources,raw))
+  assert.throws(()=>checkProgram(config,job,claim,{},raw))
+  program.original=false
+  assert.throws(()=>checkProgram(config,job,claim,sources,raw))
+})

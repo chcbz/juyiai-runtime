@@ -75,6 +75,25 @@ class VideoSocket(unittest.TestCase):
         del self.record['operation']
         self.record['scope']='single-issue'
         self.ingest();self.ingest()
+        self.exercise_socket()
+
+    def test_direct_program_without_issuer(self):
+        editorial=self.config['editorial']
+        del editorial['approvals']
+        (self.base/'approvals').rmdir()
+        item=self.record['items'][0]
+        (self.base/'assets'/(self.key+'.jpg')).write_bytes(self.photo.read_bytes())
+        editorial['program']=dict(category='测试',tid=1,tags=['测试'],publicNarration=True,original=True,
+                                  noReprint=True,licensedMedia={item['url']:item['assets']})
+        self.file.write_text(json.dumps(self.config))
+        self.exercise_socket()
+        folder=self.base/'inputs'/self.operation
+        sources=json.loads((folder/'sources.json').read_bytes())
+        self.assertNotIn('approvalSha',sources)
+        self.assertEqual(sources['configSha'],sha(self.file.read_bytes()))
+        self.assertEqual(json.loads((folder/'plan.json').read_bytes())['segments'][0]['media']['sha'], self.key)
+
+    def exercise_socket(self):
         path=str(self.base/'v.sock')
         listener=socket.socket(socket.AF_UNIX)
         self.addCleanup(listener.close)

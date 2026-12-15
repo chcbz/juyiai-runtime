@@ -8,7 +8,19 @@
 - `/etc/cyf/video-result.json` 及上级目录须 root 所有、非 root 不可写。配置文件只让服务读取。字段 `mid`（本人字符串）、`publicationSha`（工具发布摘要）、`until`（毫秒），`state/inputs/exports` 为三个不同的持久私有目录（isp 0700），`node/modules/font/ffmpeg/playwright/session` 为固定绝对路径，`prepare/review` 均指向随附 `preparation`，`publisher` 指向随附同名可执行文件。禁止从简报读取路径。仅使用已获授权的隔离服务，禁止模型或其他租户访问这些目录。不要在任务区存放生产去重记录。上线前须配置状态备份、素材清理及恢复时的只查原稿处理。
 - 本人 Runtime 的主体配置 `nativeVideo` 需同样的 `mid/publicationSha/until`，另有 `socket=/run/cyf-video-result/owner.sock`，`creator/publisher` 分别固定本人当前 `video-create/bilibili-publish` 的 `{installationId,packageSha256}`。保留独立 `message-send` 渠道配置。API 需单独上线迁移 `agent-video-result-v1.sql`，完成前保持 `jia.agent.native-video.enabled=false`。仅发布技能包不会启用能力。
 
-## 供稿、制片与审片
+## 新订阅：供稿直接制片
+
+`content-research` 的 broadcast 成果由事项交给内置制片模块。`prepare/review` 都指向 `preparation`，`editorial.edgeTts` 指向已授权 CLI；宿主在已有账号、工具版本和截止时间范围内配置一次 `editorial.program`。下面只是测试示例，发布分区和声明由账号本人确定：
+
+```json
+{"category":"测试","tid":1,"tags":["测试"],"publicNarration":true,"original":true,"noReprint":true,"licensedMedia":{}}
+```
+
+不需要任何逐期签字、`approval.json`、`ingest.py` 或 `content-review`。不与 `approvals`、`approvalWaitMs`、`preapprovedIssues` 混用。没有合法的系列配音、原创与禁止转载授权时不得配置这些声明。`licensedMedia` 可省略；按简报原文 URL 精确映射到 `[{type,sha,ext,credit,license}]`，文件取自 `editorial.assets`。没有匹配用原创 SVG，不把搜索到的图片视为已授权；已匹配但损坏的素材停止处理。不要传入订阅人的私人信息。
+
+供稿完成后自动执行结构检查、同稿独占、合成和成片技术检查，不为事实或版权签发审核结论。按完整配置字节摘要绑定，配置变化会阻止旧成片继续投稿；同稿换事项不重投，故障不清空持久记录。`allowPublicSubmission`、本人订阅授权、平台审核以及公开可播放验证不变。新订阅建议先以禁投模式验证。下列方式仅兼容旧配置，缺少旧审签文件不会自动改为直通。
+
+## 旧版外部文件交换
 
 `preparation` 是交换接口，不是检索、TTS 或自动审片服务。需另接获准的供稿及审片方，不能由简报自证权利。一次 render 的准备、渲染和回读共享约 870 秒；未接入时不要启用领取。所有文件在 `inputs/<operation>/` 中以 0600 权限原子交付，先写素材再写响应。审批文件不得由模型自由写入。
 
@@ -21,7 +33,7 @@
 
 `tests/video-{motion,publisher}.test.mjs` 和 `tests/test_video_{adapter,skills}.py` 做离线校验，VIDEO_FIXTURE 启用真实合成。浏览器 DOM、上传、草稿封面裁切、平台字段及账号权限仍须在另行授权的真实联调中确认，尤其应先独立核验两种封面与声明，再开放正式提交。没有生产发布或投递回执。禁用开关不等于撤回已经点击的投稿。
 
-## 内置供稿模式（可选）
+## 旧版逐期审签（兼容）
 
 默认保留上面的文件交换接口。只在宿主配置中增加 `editorial` 才启用内置制片与技术审片；仍使用 `prepare/review` 指向同一份 `preparation`。由适配器用自己的隔离 Python 环境启动，需 PyAV。`editorial` 字段：
 
@@ -31,7 +43,7 @@
 
 内置模式接收 `international-video.seed.json` 规定的结构化简报。无新闻输入 `{"items":[]}` 不配音、不投稿、不发旧链接。技术审片检查文件摘要、每段旁白与音频标识、全片解码、各段非黑画面与非静音、时长及原有预检；不声称识别了语义、口误、构图或版权。`VIDEO_LIVE_TTS` 测试仅在显式传入获准 CLI 时对公开测试句出声，不调用发布驱动。
 
-## 素材入库与只制片验证
+## 旧版素材入库与只制片验证
 
 独立审签方交付的只读目录含 `brief.txt`（本期原始简报字节）、`approval.json`（上述审签记录）、各项 `<sha>.<ext>`。目录及所有上级须 root 管理，不允许从模型可写的素材目录直接导入。由原有审签方交接时调用 `python -I ingest.py <固定宿主配置> <交付目录绝对路径> <独立确认的approval.json摘要>`。工具不生成审批结论；命令参数不得取自简报。两项目标目录需预先创建为 root 所有、服务组可读可进入、无组写权限。逐一校验简报、绑定、权利与素材，先入库素材再原子发布审签记录；同版本可重复导入，冲突不覆盖。移走对应记录撤回后续授权，不撤回已提交作品。
 

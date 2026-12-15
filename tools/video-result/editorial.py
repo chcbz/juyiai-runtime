@@ -1,4 +1,4 @@
-"""Approved structured brief -> local inputs and technical review. No remote asset fetch."""
+"""Structured brief -> local inputs and technical review. No remote asset fetch."""
 from datetime import date
 import hashlib
 import json
@@ -38,16 +38,46 @@ def approval(config, body, *, claim=False):
     record = json.loads(raw)
     verify_record(config,body,record)
     if config['editorial'].get('preapprovedIssues') is True:
-        # A source is consumed exactly once, including across crashes or new task IDs.
-        receipt = private(Path(config['state']),True)/('issue-'+body['sourceSha']+'.json')
-        binding = dict(operation=body['operation'],approvalSha=digest(raw))
-        if claim:
-            try:
-                store(receipt,binding)
-            except FileExistsError:
-                raise ValueError('issue already claimed') from None
-        require(private(receipt).read_bytes()==encode(binding))
+        bind_issue(config,body,dict(approvalSha=digest(raw)),claim)
     return record, digest(raw)
+
+
+def bind_issue(config, body, pin, claim):
+    require(sha(body['operation']) and sha(body['sourceSha']))
+    receipt = private(Path(config['state']),True)/('issue-'+body['sourceSha']+'.json')
+    binding = dict(operation=body['operation'], **pin)
+    if claim:
+        try:
+            store(receipt,binding)
+        except FileExistsError:
+            raise ValueError('issue already claimed') from None
+    require(private(receipt).read_bytes()==encode(binding))
+
+
+def program_pin(config):
+    # The host owns the series settings. An issue never supplies publication flags or files.
+    settings = config['editorial']
+    require(not any(k in settings for k in ('approvals','preapprovedIssues','approvalWaitMs')))
+    program = settings['program']
+    require(type(program) is dict and all(program[k] is True for k in ('publicNarration','original','noReprint')))
+    require(now() < config['until'] and sha(config['_configSha']))
+    return dict(configSha=config['_configSha'])
+
+
+def program_issue(config, doc):
+    program = config['editorial']['program']
+    library = program.get('licensedMedia', {})
+    require(type(library) is dict)
+    items = []
+    for row in doc['items']:
+        url = row['url']
+        choices = library.get(url, [])
+        require(type(choices) is list)
+        item = dict(url=url,assets=choices)
+        if not choices:
+            item['fallbackReason'] = '无匹配的已授权素材，使用原创示意图'
+        items.append(item)
+    return dict(tags=program['tags'],category=program['category'],tid=program['tid'],items=items)
 
 
 def verify_record(config,body,record):
@@ -86,7 +116,7 @@ def asset(folder, ext, raw):
 
 
 def visual(config, folder, item):
-    # Only the reviewer can identify licensed local files. URLs from a story are citations only.
+    # Only the host can identify licensed local files. URLs from a story are citations only.
     if not item['assets']:
         return {'fallbackReason': text(item['fallbackReason'],160)}
     choice = min(item['assets'], key=lambda a: RANK.index(a['type']))
@@ -109,7 +139,13 @@ def prepare(config, request, folder):
     if doc == {'items':[]}:
         return {'status':'REJECTED'}
     require(set(doc)=={'title','coverTitle','items'} and type(doc['items']) is list and 0<len(doc['items'])<=60)
-    record, pin = approval(config,request,claim=True)
+    direct = 'program' in config['editorial']
+    if direct:
+        pin = program_pin(config)
+        record = program_issue(config,doc)
+    else:
+        record, issue_sha = approval(config,request,claim=True)
+        pin = dict(approvalSha=issue_sha)
     require(len(record['items'])==len(doc['items']))
     title = text(doc['title'],80)
     cover = text(doc['coverTitle'],18)
@@ -131,6 +167,8 @@ def prepare(config, request, folder):
     require(len(desc)<=2000)
     meta = dict(title=title,description=desc,tags=tags,category=text(record['category'],40),tid=record['tid'],
                 original=True,noReprint=True,aiDeclaration='含AI生成内容')
+    if direct:
+        bind_issue(config,request,pin,True)
     for segment in segments:
         line = segment['narration']
         audio, sub = synthesize(config,line,request['deadline'])
@@ -138,7 +176,7 @@ def prepare(config, request, folder):
         blocks = re.split(r'\r?\n\s*\r?\n', sub.decode().strip())
         require(''.join(''.join(b.splitlines()[2:]) for b in blocks).replace(' ','')==line.replace(' ',''))
         segment.update(mp3=asset(folder,'mp3',audio),srt=asset(folder,'srt',sub))
-    sources = dict(approvalSha=pin,items=record['items'],references=references)
+    sources = dict(items=record['items'],references=references,**pin)
     store(folder/'metadata.json',meta)
     store(folder/'sources.json',sources)
     plan = dict(operation=request['operation'],sourceSha=request['sourceSha'],metadataSha=digest(encode(meta)),
@@ -148,17 +186,23 @@ def prepare(config, request, folder):
     return plan
 
 
-def check_approval(config, proof, folder):
-    _, pin = approval(config,proof)
+def check_sources(config, proof, folder):
     sources = (folder/'sources.json').read_bytes()
-    require(digest(sources)==proof['sourcesSha'] and json.loads(sources)['approvalSha']==pin)
+    require(digest(sources)==proof['sourcesSha'])
+    if 'program' in config['editorial']:
+        pin = program_pin(config)
+        require(json.loads(sources)['configSha']==pin['configSha'])
+        bind_issue(config,proof,pin,False)
+    else:
+        _, issue_sha = approval(config,proof)
+        require(json.loads(sources)['approvalSha']==issue_sha)
     require(digest((folder/'metadata.json').read_bytes())==proof['metadataSha'])
 
 
 def review(config, request, folder):
     import av
     proof = request['proof']
-    check_approval(config,proof,folder)
+    check_sources(config,proof,folder)
     plan = json.loads((folder/'plan.json').read_bytes())
     out = private(Path(config['exports']),True)/proof['operation']
     private(out,True)

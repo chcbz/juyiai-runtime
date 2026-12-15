@@ -111,6 +111,11 @@ export async function verifyPlayback(browser,work,mid){
     return original()
   }finally{await guest.close()}
 }
+export function checkProgram(config,job,claim,sources,raw){
+  const program=config.editorial.program
+  need(program?.original===true && program.noReprint===true && program.publicNarration===true)
+  need(claim.operation===job.operation && claim.configSha===hash(raw) && sources.configSha===claim.configSha)
+}
 export async function publish(job,config,browser,viewer=browser){
   const {verb,proof,...intent}=job
   need(verb!=='submit' || config.allowPublicSubmission===true)
@@ -121,15 +126,21 @@ export async function publish(job,config,browser,viewer=browser){
     need(Date.now()<job.deadline && job.deadline<=config.until && job.mid===config.mid && job.publicationSha===config.publicationSha)
     need(JSON.stringify(read(configFile))===JSON.stringify(config))
     if(verb==='submit' && config.editorial){
-      const single=config.editorial.preapprovedIssues===true
-      const key=single?'issue-'+job.sourceSha:job.operation
-      const raw=fs.readFileSync(join(config.editorial.approvals,key+'.json'))
-      if(single){
-        const claim=read(join(config.state,key+'.json'))
-        need(claim.operation===job.operation && claim.approvalSha===hash(raw))
-      }
       const sources=fs.readFileSync(join(config.inputs,job.operation,'sources.json'))
-      need(hash(sources)===proof.sourcesSha && JSON.parse(sources).approvalSha===hash(raw) && JSON.parse(raw).until>Date.now())
+      need(hash(sources)===proof.sourcesSha)
+      if(Object.hasOwn(config.editorial,'program')){
+        const claim=read(join(config.state,'issue-'+job.sourceSha+'.json'))
+        checkProgram(config,job,claim,JSON.parse(sources),fs.readFileSync(configFile))
+      }else{
+        const single=config.editorial.preapprovedIssues===true
+        const key=single?'issue-'+job.sourceSha:job.operation
+        const raw=fs.readFileSync(join(config.editorial.approvals,key+'.json'))
+        if(single){
+          const claim=read(join(config.state,key+'.json'))
+          need(claim.operation===job.operation && claim.approvalSha===hash(raw))
+        }
+        need(JSON.parse(sources).approvalSha===hash(raw) && JSON.parse(raw).until>Date.now())
+      }
     }
     const saved=read(marker)
     need(Object.keys(saved).every(k=>saved[k]===intent[k]) && saved.materialSha===job.materialSha)

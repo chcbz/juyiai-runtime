@@ -155,8 +155,8 @@ def handle(config, verb, data, inspect, invoke=driver):
         if invoke is driver:
             require(load_config() == config)
             if 'editorial' in config:
-                from editorial import check_approval
-                check_approval(config,proof,Path(config['inputs'])/data['operation'])
+                from editorial import check_sources
+                check_sources(config,proof,Path(config['inputs'])/data['operation'])
         store(marker, intent)
     elif not marker.exists():
         return {**reply, 'status':'UNKNOWN'}
@@ -182,7 +182,11 @@ def load_config():
     path = Path(sys.argv[1])
     require(path.is_absolute() and path.resolve(strict=True) == path and path.is_file())
     require(all(p.stat().st_uid == 0 and not p.stat().st_mode & 0o022 for p in [path, *path.parents]))
-    return json.loads(path.read_bytes())
+    raw = path.read_bytes()
+    config = json.loads(raw)
+    if 'program' in config.get('editorial', {}):
+        config['_configSha'] = digest(raw)
+    return config
 
 
 class Handler(BaseHTTPRequestHandler):

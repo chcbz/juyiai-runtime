@@ -67,6 +67,37 @@ class Editorial(unittest.TestCase):
         path.unlink()
         with self.assertRaises(FileNotFoundError): ed.approval(self.config,self.request)
 
+    def test_program_fallback_and_revocation(self):
+        self.approval.unlink()
+        self.config['_configSha']='d'*64
+        program=dict(category='测试',tid=1,tags=['测试'],publicNarration=True,original=True,noReprint=True)
+        self.config['editorial']=dict(program=program)
+        folder=Path(self.config['inputs'])/self.op
+        audio=(b'a'*5000,('1\n0\n'+self.item['narration']).encode())
+        old=os.umask(0o077)
+        try:
+            with patch.object(ed,'synthesize',return_value=audio), patch.object(ed,'approval',side_effect=AssertionError):
+                plan=prep.exchange(self.config,self.request)
+        finally:
+            os.umask(old)
+        self.assertIn('fallbackReason',plan['segments'][0])
+        ed.check_sources(self.config,plan,folder)
+        with patch.dict(program,publicNarration=False),self.assertRaises(ValueError):
+            ed.check_sources(self.config,plan,folder)
+        with patch.dict(self.config,_configSha='e'*64),self.assertRaises(ValueError):
+            ed.check_sources(self.config,plan,folder)
+        with patch.dict(self.config['editorial'],approvals='/old'),self.assertRaises(ValueError):
+            ed.check_sources(self.config,plan,folder)
+
+    def test_program_rejects_supplied_assets_before_voice(self):
+        self.config['_configSha']='d'*64
+        self.config['editorial']=dict(program=dict(category='测试',tid=1,tags=['测试'],publicNarration=True,original=True,noReprint=True))
+        self.item.update(assets=[],rightsCleared=True)
+        self.issue()
+        with patch.object(ed,'synthesize') as voice:
+            self.assertEqual(prep.exchange(self.config,self.request)['status'],'REJECTED')
+            voice.assert_not_called()
+
     def test_no_news_no_speech(self):
         content='{"items":[]}'
         with patch.object(ed,'synthesize') as voice:
