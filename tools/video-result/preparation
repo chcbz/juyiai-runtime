@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from adapter import digest, encode, private, require, sha, store, now
+from adapter import digest, encode, private, require, sha, store, now, load_config
 
 
 def exchange(config, request):
@@ -55,5 +55,5 @@ def exchange(config, request):
 
 if __name__=='__main__':
     os.umask(0o077)
-    config=json.loads(Path('/etc/cyf/video-result.json').read_bytes())
+    config=load_config()
     sys.stdout.buffer.write(encode(exchange(config,json.load(sys.stdin))))

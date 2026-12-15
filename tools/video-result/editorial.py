@@ -31,11 +31,15 @@ def approval(config, body):
     path = Path(config['editorial']['approvals'])/(body['operation']+'.json')
     raw = trusted(path).read_bytes()
     record = json.loads(raw)
+    verify_record(config,body,record)
+    return record, digest(raw)
+
+
+def verify_record(config,body,record):
     require(all(record[k] == body[k] for k in ('operation', 'sourceSha')))
     require(all(record[k] == config[k] for k in ('mid', 'publicationSha')))
     require(now() < record['until'] <= config['until'])
     require(all(record[k] is True for k in ('factChecked','rightsCleared','publicNarration','original','noReprint')))
-    return record, digest(raw)
 
 
 def synthesize(config, line, deadline):

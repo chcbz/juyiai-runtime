@@ -78,6 +78,7 @@ async function verifyEditor(page,plan){
 }
 export async function publish(job,config,browser){
   const {verb,proof,...intent}=job
+  need(verb!=='submit' || config.allowPublicSubmission===true)
   need(['lookup','submit'].includes(verb) && /^[a-f0-9]{64}$/.test(job.operation))
   const folder=join(config.exports,job.operation),state=join(config.state,job.operation)
   const file=join(state,'click.json'),marker=join(state,'submit.json')
@@ -151,6 +152,7 @@ export async function publish(job,config,browser){
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
   need(process.geteuid()!==0 && process.env.DISPLAY===':111')
   const config=read(configFile),job=read(0)
+  need(job.verb==='lookup' || (job.verb==='submit' && config.allowPublicSubmission===true))
   const {chromium}=createRequire(import.meta.url)(config.playwright)
   const browser=await chromium.launch({headless:false,chromiumSandbox:true,executablePath:'/usr/bin/chromium-browser'})
   try{process.stdout.write(JSON.stringify(await publish(job,config,browser)))}finally{await browser.close()}

@@ -40,3 +40,9 @@ test('lookup path has no access to uploader and checks playback in an anonymous 
   assert.equal((await publish(job,config,browser)).status,'PUBLIC');assert.ok(played)
   row.state=1;played=false;assert.equal((await publish(job,config,browser)).status,'CHECK');assert.ok(!played)
 })
+test('render-only host refuses even an explicit submit before reading files or using a browser',async()=>{
+  const {publish}=await import('../tools/video-result/publisher.mjs')
+  for(const allowPublicSubmission of [undefined, false, 'true', 1]){
+    await assert.rejects(publish({verb:'submit',operation:'1'.repeat(64)},{allowPublicSubmission},null),/unconfirmed publication/)
+  }
+})

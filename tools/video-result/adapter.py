@@ -67,7 +67,7 @@ def driver(config, name, payload):
     command = [str(path)]
     if path == Path(__file__).resolve().with_name('preparation'):
         # The isolated service venv contains PyAV, unlike the system interpreter.
-        command = [sys.executable, '-I', str(path)]
+        command = [sys.executable, '-I', str(path), sys.argv[1]]
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, start_new_session=True, cwd='/',
                           env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}) as child:
@@ -112,6 +112,7 @@ def produce(config, request, invoke):
 def handle(config, verb, data, inspect, invoke=driver):
     fields = {'operation', 'sourceSha', 'publicationSha', 'mid', 'deadline'}
     require(verb in ('render', 'submit', 'lookup'))
+    require(verb != 'submit' or config.get('allowPublicSubmission') is True)
     require(set(data) == fields | ({'content'} if verb == 'render' else {'materialSha'}))
     require(all(sha(data[k]) for k in ('operation', 'sourceSha', 'publicationSha')))
     require(data['mid'] == config['mid'] and data['publicationSha'] == config['publicationSha'])

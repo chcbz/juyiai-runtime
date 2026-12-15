@@ -25,7 +25,7 @@ class Adapter(unittest.TestCase):
         self.op = '1'*64
         self.base = dict(operation=self.op, mid='123', sourceSha=ad.digest(b'brief'),
                          publicationSha='a'*64, deadline=ad.now()+180000)
-        self.config = dict(mid='123', publicationSha='a'*64, until=self.base['deadline'],
+        self.config = dict(allowPublicSubmission=True, mid='123', publicationSha='a'*64, until=self.base['deadline'],
                            state=str(self.root), exports=str(self.root))
         self.proof = dict(operation=self.op, sourceSha=self.base['sourceSha'], reviewed=True,
                           rightsCleared=True, aiDeclared=True, files={}, metadataSha='b'*64, sourcesSha='c'*64)
@@ -50,6 +50,16 @@ class Adapter(unittest.TestCase):
     def render(self):
         with patch.object(ad,'produce',return_value=self.proof):
             self.base['materialSha']=self.run_step('render')['materialSha']
+
+    def test_no_publication_by_default(self):
+        self.render()
+        del self.config['allowPublicSubmission']
+        for setting in [None, False, 'true', 1]:
+            if setting is not None:
+                self.config['allowPublicSubmission']=setting
+            with self.assertRaises(ValueError): self.run_step('submit')
+        self.assertFalse(self.calls)
+        self.assertFalse((self.root/self.op/'submit.json').exists())
 
     def test_lost_response_only_lookup(self):
         self.render()
