@@ -24,6 +24,7 @@ function record(path,data){
 export function verifyDraft(plan,d,token){
   need(d.title===plan.title && compact(d.desc)===compact(plan.description) && sameTags(d.tag.split(','),plan.tags))
   need(d.copyright===1 && d.no_reprint===1 && d.tid===plan.tid && !!d.cover && !d.dtime && !d.season_id)
+  need(d.cover43 && d.cover43!==d.cover && d.creation_statement?.id===1)
   need(d.videos.length===1 && !!token && d.videos[0].filename===token)
 }
 export function reconcile(job,plan,click,rows){
@@ -54,13 +55,13 @@ async function populate(page,folder,plan){
   await page.locator('.statement-main .bcc-option:visible').filter({hasText:/^\s*含\s*AI\s*生成内容\s*$/}).click()
   await disclosure(page).click()
   await page.locator('.statement-main .auth-content').filter({hasText:'内容为自制：未经作者允许，禁止转载'}).click()
-  if(await page.locator('.statement-main:visible').isVisible())await disclosure(page).click()
+  await titleField(page).click()
   await page.locator('.cover-module-main:visible').click()
   const modal=page.locator('.cover-editor:visible')
-  for(const [ratio,file] of [[/播放器封面.*16:9/,'cover.jpg'],[/首页推荐封面.*4:3/,'cover-4x3.jpg']]){
+  for(const [ratio,file] of [[/(?:个人空间|播放器)封面.*16:9/,'cover.jpg'],[/首页推荐封面.*4:3/,'cover-4x3.jpg']]){
     await modal.getByText(ratio).click()
-    const sync=modal.getByText('双比例同步改动',{exact:true})
-    const box=sync.locator('..').locator('input[type=checkbox]')
+    const sync=modal.locator('.sync-checkbox:visible').filter({hasText:'双比例同步改动'})
+    const box=sync.locator('input[type=checkbox]')
     if(await box.isChecked())await sync.click()
     need(!await box.isChecked())
     await modal.locator('input[type=file][accept*="image/jpeg"]').setInputFiles(join(folder,file))
@@ -123,6 +124,12 @@ export async function publish(job,config,browser){
     const page=await guest.newPage()
     await page.goto(`https://www.bilibili.com/video/${work.bvid}/`,{waitUntil:'domcontentloaded',timeout:10000})
     const url=new URL(page.url());need(url.origin==='https://www.bilibili.com' && url.pathname===`/video/${work.bvid}/`)
+    const response=await guest.request.get(`https://api.bilibili.com/x/web-interface/view?bvid=${work.bvid}`,
+      {headers:{referer:page.url()},maxRedirects:0,timeout:10000})
+    if(!response.ok())return pending
+    const {code,data}=await response.json()
+    if(code!==0 || data?.state!==0 || data.rights?.pay!==0 || !(data.duration>0))return pending
+    need(data.bvid===work.bvid && String(data.aid)===work.aid && String(data.owner?.mid)===job.mid && data.title===work.title)
     await page.locator('video').first().evaluate(async v=>{v.muted=true;await v.play()},{},{timeout:5000})
     await page.waitForFunction(()=>document.querySelector('video')?.currentTime>1,null,{timeout:6000})
     check();return {...intent,...work,status:'PUBLIC',bound:true,playable:true}

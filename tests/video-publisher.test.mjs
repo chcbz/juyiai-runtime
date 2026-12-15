@@ -2,10 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {verifyDraft,reconcile} from '../tools/video-result/publisher.mjs'
 const plan={title:'本期',description:'制作编号：01234567890123456789',tags:['甲','乙'],tid:42}
-const draft={title:plan.title,desc:plan.description,tag:'乙,甲',copyright:1,no_reprint:1,tid:42,cover:'saved',videos:[{filename:'token'}]}
+const draft={title:plan.title,desc:plan.description,tag:'乙,甲',copyright:1,no_reprint:1,tid:42,cover:'saved',cover43:'square',creation_statement:{id:1},videos:[{filename:'token'}]}
 test('saved draft requires original video token, rights, cover and all metadata',()=>{
   verifyDraft(plan,draft,'token')
-  for(const patch of [{tid:1},{title:'旧稿'},{desc:''},{cover:''},{no_reprint:0},{copyright:0},{season_id:1},{dtime:1},{tag:'甲'},{videos:[{filename:'other'}]}]){
+  for(const patch of [{tid:1},{title:'旧稿'},{desc:''},{cover:''},{cover43:''},{cover43:'saved'},{creation_statement:{id:2}},{creation_statement:null},{no_reprint:0},{copyright:0},{season_id:1},{dtime:1},{tag:'甲'},{videos:[{filename:'other'}]}]){
     assert.throws(()=>verifyDraft(plan,{...draft,...patch},'token'))
   }
 })
@@ -36,7 +36,13 @@ test('lookup path has no access to uploader and checks playback in an anonymous 
   const request={get:async url=>({ok:()=>true,json:async()=>({code:0,data:url.endsWith('/nav')?{isLogin:true,mid:123}:{archives:[row]}})})}
   let url,played=false
   const page={goto:async u=>{url=u},url:()=>url,locator:()=>({first:()=>({evaluate:async()=>{played=true}})}),waitForFunction:async()=>assert.ok(played)}
-  const browser={newContext:async args=>args?{request}:{newPage:async()=>page}}
+  const view={...row,owner:{mid:123},rights:{pay:0},duration:49}
+  const guest={get:async path=>{assert.equal(path,'https://api.bilibili.com/x/web-interface/view?bvid='+row.bvid)
+    return {ok:()=>true,json:async()=>({code:0,data:view})}}}
+  const browser={newContext:async args=>args?{request}:{request:guest,newPage:async()=>page}}
+  view.rights.pay=1;assert.equal((await publish(job,config,browser)).status,'CHECK');assert.ok(!played)
+  view.rights.pay=0;view.owner.mid=456;await assert.rejects(publish(job,config,browser));assert.ok(!played)
+  view.owner.mid=123
   assert.equal((await publish(job,config,browser)).status,'PUBLIC');assert.ok(played)
   row.state=1;played=false;assert.equal((await publish(job,config,browser)).status,'CHECK');assert.ok(!played)
 })
