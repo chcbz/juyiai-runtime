@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -69,8 +70,14 @@ class Research(unittest.TestCase):
         raw = self.execute()
         self.assertEqual(raw, self.execute())
         req = dict(content=raw.decode(), sourceSha=digest(raw), operation='a'*64, deadline=1)
-        record = dict(items=[dict(url=self.row['sources'][0]['url'],assets=[],fallbackReason='测试')], tags=['测试'],tid=1,category='测试')
+        program = dict(tags=['测试'],tid=1,category='测试',publicNarration=True,original=True,noReprint=True)
         audio = (b'a'*5000, ('1\n0\n'+self.row['narration']).encode())
-        with tempfile.TemporaryDirectory() as tmp, patch.object(editorial,'approval',return_value=(record,'b'*64)), patch.object(editorial,'synthesize',return_value=audio):
-            plan = editorial.prepare({},req,Path(tmp))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(editorial,'synthesize',return_value=audio):
+            config = dict(state=str(Path(tmp).resolve()), editorial=dict(program=program), until=editorial.now()+60000, _configSha='b'*64)
+            old = os.umask(0o077)
+            try:
+                plan = editorial.prepare(config,req,Path(tmp))
+            finally:
+                os.umask(old)
             self.assertEqual(plan['segments'][0]['narration'],self.row['narration'])
+            self.assertIn('fallbackReason',plan['segments'][0])
