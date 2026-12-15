@@ -7,4 +7,4 @@ exec 7>>/home/isp/wsps/daily/projects/ai-storm/stable/state/aliyun-session-monit
 flock -n 7
 exec 8>>/home/isp/wsps/blog/.cache/bilibili/login.lock
 flock -n 8
-exec /home/isp/wsps/daily/tools/automation/aliyun-video-headed.sh /usr/local/bin/node "$(dirname "$0")/publisher.mjs"
+exec /bin/bash /home/isp/wsps/daily/tools/automation/aliyun-video-headed.sh /usr/local/bin/node "$(dirname "$0")/publisher.mjs"
