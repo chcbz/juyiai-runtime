@@ -64,7 +64,11 @@ def driver(config, name, payload):
     require(path.stat().st_uid == 0 and not path.stat().st_mode & 0o022)
     timeout = min(27 if payload['verb']=='lookup' else 880, (payload['deadline'] - now()) / 1000)
     require(timeout > 0)
-    with subprocess.Popen([str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    command = [str(path)]
+    if path == Path(__file__).resolve().with_name('preparation'):
+        # The isolated service venv contains PyAV, unlike the system interpreter.
+        command = [sys.executable, '-I', str(path)]
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, start_new_session=True, cwd='/',
                           env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}) as child:
         try:
@@ -207,6 +211,7 @@ if __name__ == '__main__':
     os.umask(0o077)
     # Co-installed trusted preflight.py, never loaded from a job directory.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'conf/skills/bilibili-publish/scripts'))
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     from preflight import inspect
     require(os.environ.get('LISTEN_PID') == str(os.getpid()) and os.environ.get('LISTEN_FDS') == '1')
     listener = socket.socket(fileno=3)

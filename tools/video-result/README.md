@@ -20,3 +20,13 @@
 ## 验证边界
 
 `tests/video-{motion,publisher}.test.mjs` 和 `tests/test_video_{adapter,skills}.py` 做离线校验，VIDEO_FIXTURE 启用真实合成。浏览器 DOM、上传、草稿封面裁切、平台字段及账号权限仍须在另行授权的真实联调中确认，尤其应先独立核验两种封面与声明，再开放正式提交。没有生产发布或投递回执。禁用开关不等于撤回已经点击的投稿。
+
+## 内置供稿模式（可选）
+
+默认保留上面的文件交换接口。只在宿主配置中增加 `editorial` 才启用内置制片与技术审片；仍使用 `prepare/review` 指向同一份 `preparation`。由适配器用自己的隔离 Python 环境启动，需 PyAV。`editorial` 字段：
+
+- `edgeTts`：获准的本机 edge-tts CLI 绝对路径，root 管理且上级目录均不可由其他人写入。只通过 stdin 传已经准许公开的中文口播，固定晓晓、音高 +4Hz、初始速率 +35%，再用实际音长校准到 330 字/分钟。无授权不合成，合成失败不改用其他服务。
+- `approvals`：独立审签方管理的目录。`brief.json` 产生后可用 `approvalWaitMs` 等待原子交付（默认 0，计入总时限）。`<operation>.json` 与全部上级目录须 root 管理、其他人不可写。记录包含 `operation,sourceSha,mid,publicationSha,until`（毫秒，不晚于宿主授权），`factChecked,rightsCleared,publicNarration,original,noReprint` 必须明确为 true，另有 `category,tid,tags,items`。技术审片不能代替事实核对或权利审签；不能让中标方、供稿文字或模型生成自己的授权记录。审签材料摘要在制片、审片、投稿及点击前重核。
+- `assets`：已获授权的本地文件库，按 `<sha>.<ext>` 读取，不访问供稿中的链接。审签记录 `items` 依次给出 `{url,assets:[{type,sha,ext,credit,license}]}`，与简报逐条同序同网址；依次优先 `onsite-video,onsite-photo,archive-video,archive-photo`。视频为预选好起点的 mp4，图片为 jpg/png。只有 `assets:[]` 且给出 `fallbackReason` 才允许 SVG。授权不足、文件损坏、资料摘要不符均不降级。
+
+内置模式接收 `international-video.seed.json` 规定的结构化简报。无新闻输入 `{"items":[]}` 不配音、不投稿、不发旧链接。技术审片检查文件摘要、每段旁白与音频标识、全片解码、各段非黑画面与非静音、时长及原有预检；不声称识别了语义、口误、构图或版权。`VIDEO_LIVE_TTS` 测试仅在显式传入获准 CLI 时对公开测试句出声，不调用发布驱动。

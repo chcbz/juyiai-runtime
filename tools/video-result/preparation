@@ -21,6 +21,17 @@ def exchange(config, request):
     store(folder/('review-request.json' if review else 'brief.json'),request)
     if 'editorial' in config:
         from editorial import prepare, review as inspect_movie
+        # The issuer may consume brief.json only after the adapter creates the job.
+        if not review and config['editorial'].get('approvalWaitMs',0):
+            try:
+                if json.loads(request['content']) == {'items':[]}:
+                    return {'status':'REJECTED'}
+            except ValueError:
+                return {'status':'REJECTED'}
+            limit = min(request['deadline'],now()+config['editorial']['approvalWaitMs'])
+            path = Path(config['editorial']['approvals'])/(op+'.json')
+            while not path.exists() and now()<limit:
+                time.sleep(0.5)
         try:
             return (inspect_movie if review else prepare)(config,request,folder)
         except (ValueError,KeyError,TypeError,FileNotFoundError):

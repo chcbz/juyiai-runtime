@@ -102,3 +102,24 @@ class Editorial(unittest.TestCase):
         print('Reviewed', (Path(self.config['exports'])/self.op/'media.json').read_text())
         self.approval.write_bytes(ad.encode(dict(self.record,rightsCleared=False)))
         with self.assertRaises(ValueError): ed.review(self.config,review,folder)
+
+    @unittest.skipUnless(os.getenv('VIDEO_LIVE_TTS'),'operator opt-in for public fixture TTS')
+    def test_live_tts(self):
+        fixture=Path(os.environ['VIDEO_SPEECH_FIXTURE'])
+        spec=json.loads((Path(os.environ['VIDEO_FIXTURE'])/'config.json').read_bytes())
+        self.config.update({key:spec[key] for key in ['font','node','ffmpeg','modules']})
+        self.config['editorial']['edgeTts']=os.environ['VIDEO_LIVE_TTS']
+        self.item['narration']=(fixture/'line.txt').read_text()
+        self.issue()
+        sys.path.insert(0,str(TOOLS.parents[1]/'conf/skills/bilibili-publish/scripts'))
+        from preflight import inspect
+        def invoke(config,name,data):
+            self.assertIn(name,('prepare','review'))
+            return prep.exchange(config,data)
+        payload=dict(self.request,mid='111',publicationSha='3'*64);del payload['verb']
+        result=ad.handle(self.config,'render',payload,inspect,invoke)
+        self.assertEqual(result['status'],'READY')
+        out=Path(self.config['exports'])/self.op
+        target=Path(os.environ['VIDEO_FIXTURE'])/'voice-preview.mp4'
+        target.write_bytes((out/'video.mp4').read_bytes())
+        print('Verified live voice', (out/'media.json').read_text())
