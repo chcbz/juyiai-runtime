@@ -88,6 +88,15 @@ export class SkillExecutionStore {
     if (!this.read('command')) this.write('command', command)
   }
   path(name) { if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(name)) fail('SKILL_STORE_KEY_INVALID'); return resolve(this.directory, `${name}.json`) }
+  // Reconstruct from durable candidates, including after an interrupted turn.
+  // Never use caller-supplied path components or choose the first prefix match.
+  stagedOutputIds() {
+    privateDirectory(this.directory)
+    return readdirSync(this.directory).flatMap(name => {
+      const match = /^artifact-(output_[a-f0-9]{64})\.json$/.exec(name)
+      return match ? [match[1]] : []
+    })
+  }
   pendingDomainCalls() {
     privateDirectory(this.directory)
     return readdirSync(this.directory).filter(n=>/^domain-[a-f0-9]{64}\.json$/.test(n)).flatMap(n=>{

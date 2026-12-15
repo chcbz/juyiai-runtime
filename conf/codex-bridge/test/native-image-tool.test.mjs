@@ -174,6 +174,8 @@ for (const [kind, op] of [['TASK', 'generate'], ['PRIVATE', 'edit']]) test(`${ki
       const call = (tool, callId, args) => options.nativeExecution.callTool({ ...base, tool, callId, arguments: args })
       const raw = await call(`native_image_${op}`, 'generate', { prompt: 'synthetic', ...(op === 'edit' ? { inputRefs: ['image1'] } : {}) })
       assert.equal(raw.path, `/inputs/.tool-results/${raw.artifactRef}`)
+      assert.equal(raw.selectionRef, 'ref_' + raw.artifactRef.slice(7,23))
+      assert.equal(toolResultContent(raw)[1].type, 'inputImage')
       const repeat = { path: raw.path, displayName: 'alias.png', mediaTypeHint: 'image/png' }
       for (const [id,path] of [['alias',raw.path],['alias',raw.path],['ref',raw.artifactRef]]) {
         const same = await call('artifact_stage', id, { ...repeat, path })
@@ -194,7 +196,7 @@ for (const [kind, op] of [['TASK', 'generate'], ['PRIVATE', 'edit']]) test(`${ki
       const staged = await call('artifact_stage', 'stage', { path: '/outputs/resized.png', displayName: 'resized.png', mediaTypeHint: 'image/png' })
       assert.notEqual(staged.artifactRef, raw.artifactRef)
       await assert.rejects(call('result_propose','unexpected',{}), {code:'NATIVE_TOOL_UNAVAILABLE'})
-      return { ...turn, finishReason: 'completed', content: JSON.stringify({artifactRefs:[staged.artifactRef],summary:'fixture',data:null}) }
+      return { ...turn, finishReason: 'completed', content: JSON.stringify({artifactRefs:[staged.selectionRef],summary:'fixture',data:null}) }
     } }
   } }
   const result = await runNativeExecution({ command, store, entries, inputs, checkActive() {}, profileRuntime, capability:imageCapability(nativeImage) })

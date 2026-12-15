@@ -32,6 +32,10 @@ export function nativeArtifactOutputTools(outputs) {
 
 }
 
+// Model-facing shorthand only. Neither a storage key nor authority to deliver.
+const selectionRef = outputId => `ref_${outputId.slice(7, 23)}`
+const isSelector = ref => typeof ref === 'string' && /^ref_[a-f0-9]{16}$/.test(ref)
+
 export class NativeArtifactSession {
   constructor({ store, checkActive, validateSnapshot, finalFiles = false }) {
     this.finalFiles = finalFiles; this.store = store; this.command = store.command; this.checkActive = checkActive; this.validateSnapshot = validateSnapshot
@@ -39,6 +43,10 @@ export class NativeArtifactSession {
   }
   policy() {
     const tools = nativeArtifactOutputTools(this.command.outputs).filter(t => !this.finalFiles || t.name !== 'result_propose')
+    if (this.finalFiles && this.command.usageMode !== 'RESPONSE_V2') return {
+      executionId: this.command.executionId, tools, checkActive: this.checkActive,
+      callTool: async ctx => this._withSelector(await this.callTool(ctx))
+    }
     if(this.command.usageMode!=='RESPONSE_V2')return {executionId:this.command.executionId,tools,checkActive:this.checkActive,callTool:ctx=>this.callTool(ctx)}
     // Execution/turn checks and durable DONE/selection belong to callTool. Publish only
     // after it succeeds. No arguments/results, cross-execution cache or new fsync.
@@ -52,6 +60,24 @@ export class NativeArtifactSession {
         }
         return result
       }}
+  }
+  _withSelector(receipt) {
+    if (!this.finalFiles || !/^output_[a-f0-9]{64}$/.test(receipt.artifactRef)) return receipt
+    return { ...receipt, selectionRef: selectionRef(receipt.artifactRef) }
+  }
+  _expandSelectors(refs) {
+    if (!Array.isArray(refs) || !refs.some(isSelector)) return refs
+    const candidates = new Map()
+    for (const id of this.store.stagedOutputIds()) {
+      const key = selectionRef(id)
+      candidates.set(key, candidates.has(key) ? null : id)
+    }
+    return refs.map(ref => {
+      if (!isSelector(ref)) return ref
+      const id = candidates.get(ref)
+      if (!id) fail('NATIVE_PROPOSAL_ARTIFACT_UNKNOWN')
+      return id
+    })
   }
   bindTurn({ threadId, turnId }) {
     this.checkActive()
@@ -78,7 +104,7 @@ export class NativeArtifactSession {
     if (this.store.read('native-selection') || this.store.read('native-terminal')) fail('NATIVE_RESULT_ALREADY_FROZEN')
     this.store.write(`artifact-${outputId}`, artifact)
     const path = this.store.exposeToolFile(outputId, bytes)
-    const receipt = await attachStagedPreview({ artifactRef: outputId, ...artifact, path, state: 'SNAPSHOTTED' }, bytes)
+    const receipt = await attachStagedPreview(this._withSelector({ artifactRef: outputId, ...artifact, path, state: 'SNAPSHOTTED' }), bytes)
     this.requireBoundTurn(ctx)
     return receipt
   }
@@ -189,6 +215,8 @@ export class NativeArtifactSession {
     if (this.finalFiles) {
       let args
       try { args = JSON.parse(terminal.content) } catch { fail('NATIVE_PROPOSAL_REQUIRED') }
+      // Normalize before duplicate, count, MIME, identity and full SHA checks.
+      if (object(args) && Array.isArray(args.artifactRefs)) args.artifactRefs = this._expandSelectors(args.artifactRefs)
       const artifacts = this._validateSelection(args, () => fail('NATIVE_PROPOSAL_REQUIRED'))
       proposal = { ...binding, revision:'1', summary:args.summary, artifacts, data:args.data }
       this._select(proposal)
