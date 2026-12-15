@@ -1,0 +1,40 @@
+#!/usr/bin/python3 -I
+"""File exchange with the authorized editorial/TTS and review providers, not the model."""
+import json
+import os
+from pathlib import Path
+import sys
+import time
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from adapter import digest, encode, private, require, sha, store, now
+
+
+def exchange(config, request):
+    review = request['verb']=='review'
+    body = request['proof'] if review else request
+    op = body['operation']
+    require(sha(op) and sha(body['sourceSha']))
+    folder = private(Path(config['inputs']),True)/op
+    if not review:
+        folder.mkdir(mode=0o700)
+    private(folder,True)
+    store(folder/('review-request.json' if review else 'brief.json'),request)
+    path = folder/('review.json' if review else 'plan.json')
+    while not path.exists():
+        require(now()<request['deadline'])
+        time.sleep(1)
+    result = json.loads(private(path).read_bytes())
+    require(result['operation']==op and result['sourceSha']==body['sourceSha'])
+    if review:
+        require(result['proofSha']==digest(encode(body)))
+        return result
+    if result.get('status')!='REJECTED':
+        for key in ('metadata','sources'):
+            require(digest(private(folder/(key+'.json')).read_bytes())==result[key+'Sha'])
+    return result
+
+
+if __name__=='__main__':
+    os.umask(0o077)
+    config=json.loads(Path('/etc/cyf/video-result.json').read_bytes())
+    sys.stdout.buffer.write(encode(exchange(config,json.load(sys.stdin))))

@@ -94,3 +94,28 @@ class Adapter(unittest.TestCase):
         (folder/'subtitles.srt').write_text('changed')
         with self.assertRaisesRegex(ValueError,'version changed'): self.run_step('submit')
         self.assertFalse(self.calls)
+
+    def test_editorial_exchange(self):
+        from importlib.machinery import SourceFileLoader
+        from types import ModuleType
+        import sys
+        mod=ModuleType('preparation')
+        mod.__file__=str(ROOT/'tools/video-result/preparation')
+        with patch.dict(sys.modules,adapter=ad),patch.object(sys,'path',sys.path.copy()):
+            SourceFileLoader('preparation',mod.__file__).exec_module(mod)
+        folder=self.root/self.op
+        def emit(name,obj):
+            path=folder/name
+            path.write_bytes(ad.encode(obj));path.chmod(0o600)
+            return ad.digest(path.read_bytes())
+        def provider(_):
+            meta=emit('metadata.json',{'title':'标题'})
+            sources=emit('sources.json',{'source':'fixture'})
+            emit('plan.json',dict(self.proof,metadataSha=meta,sourcesSha=sources))
+        config={'inputs':str(self.root)}
+        with patch.object(mod.time,'sleep',provider):
+            result=mod.exchange(config,dict(self.base,verb='render',content='brief'))
+        self.assertEqual(result['operation'],self.op)
+        emit('review.json',dict(self.proof,proofSha='0'*64))
+        with self.assertRaises(ValueError):
+            mod.exchange(config,dict(self.base,verb='review',proof=self.proof))

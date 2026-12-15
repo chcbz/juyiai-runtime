@@ -1,0 +1,9 @@
+[Unit]
+Description=Private video result handoff
+[Socket]
+ListenStream=/run/cyf-video-result/owner.sock
+DirectoryMode=0700
+SocketMode=0600
+SocketUser=root
+[Install]
+WantedBy=sockets.target

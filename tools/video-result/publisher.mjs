@@ -1,0 +1,152 @@
+// Owner process only. One sealed attempt, no browser login or storage-state export.
+import fs from 'node:fs'
+import {join} from 'node:path'
+import {createHash} from 'node:crypto'
+import {createRequire} from 'node:module'
+import {pathToFileURL} from 'node:url'
+const origin='https://member.bilibili.com'
+const configFile='/etc/cyf/video-result.json'
+const need=ok=>{if(!ok)throw Error('unconfirmed publication')}
+const hash=b=>createHash('sha256').update(b).digest('hex')
+const read=p=>JSON.parse(fs.readFileSync(p))
+const numeric=s=>typeof s==='string' && /^[1-9]\d{0,18}$/.test(s)
+const sameTags=(a,b)=>Array.isArray(a) && JSON.stringify([...a].sort())===JSON.stringify([...b].sort())
+const compact=s=>s.replace(/\s+/gu,' ').trim()
+const statement='含AI生成内容'
+const disclosure=p=>p.getByPlaceholder('请选择符合您视频内容的创作声明',{exact:true})
+const chips=p=>p.locator('#tag-container .label-item-v2-content:visible')
+const titleField=p=>p.getByPlaceholder('请输入稿件标题',{exact:true})
+const editor=p=>p.locator('.ql-editor[contenteditable="true"]').first()
+function record(path,data){
+  const fd=fs.openSync(path,'wx',0o600)
+  try{fs.writeFileSync(fd,JSON.stringify(data));fs.fsyncSync(fd)}finally{fs.closeSync(fd)}
+}
+export function verifyDraft(plan,d,token){
+  need(d.title===plan.title && compact(d.desc)===compact(plan.description) && sameTags(d.tag.split(','),plan.tags))
+  need(d.copyright===1 && d.no_reprint===1 && d.tid===plan.tid && !!d.cover && !d.dtime && !d.season_id)
+  need(d.videos.length===1 && !!token && d.videos[0].filename===token)
+}
+export function reconcile(job,plan,click,rows){
+  need(click.materialSha===job.materialSha && click.mid===job.mid && click.operation===job.operation)
+  const hits=rows.filter(a=>a.title===plan.title)
+  if(!hits.length)return null
+  const [a]=hits
+  need(hits.length===1 && numeric(String(a.aid)) && /^BV[a-zA-Z0-9]{10}$/.test(a.bvid))
+  need(a.desc===plan.description && a.ctime*1000>=click.at-5000 && a.ctime*1000<=job.deadline)
+  if(a.state!==0)return null
+  return {aid:String(a.aid),bvid:a.bvid,title:plan.title}
+}
+async function populate(page,folder,plan){
+  await page.locator('input[type=file][accept*=".mp4"]').first().setInputFiles(join(folder,'video.mp4'))
+  await page.getByText('上传完成',{exact:true}).first().waitFor({timeout:240000})
+  await titleField(page).fill(plan.title)
+  await editor(page).fill(plan.description)
+  await page.locator('.video-human-type .select-controller').click()
+  await page.locator('.human-type-list').getByText(plan.category,{exact:true}).click()
+  const remove=page.locator('#tag-container .tag-pre-wrp .close:visible')
+  for(let i=0;i<12 && await remove.count();i++)await remove.last().click()
+  const tag=page.getByPlaceholder('按回车键Enter创建标签',{exact:true}).first()
+  for(const value of plan.tags){
+    await tag.fill(value);await tag.press('Enter')
+    await page.locator('#tag-container').getByText(value,{exact:true}).waitFor()
+  }
+  await disclosure(page).click()
+  await page.locator('.statement-main .bcc-option:visible').filter({hasText:/^\s*含\s*AI\s*生成内容\s*$/}).click()
+  await disclosure(page).click()
+  await page.locator('.statement-main .auth-content').filter({hasText:'内容为自制：未经作者允许，禁止转载'}).click()
+  if(await page.locator('.statement-main:visible').isVisible())await disclosure(page).click()
+  await page.locator('.cover-module-main:visible').click()
+  const modal=page.locator('.cover-editor:visible')
+  for(const [ratio,file] of [[/播放器封面.*16:9/,'cover.jpg'],[/首页推荐封面.*4:3/,'cover-4x3.jpg']]){
+    await modal.getByText(ratio).click()
+    const sync=modal.getByText('双比例同步改动',{exact:true})
+    const box=sync.locator('..').locator('input[type=checkbox]')
+    if(await box.isChecked())await sync.click()
+    need(!await box.isChecked())
+    await modal.locator('input[type=file][accept*="image/jpeg"]').setInputFiles(join(folder,file))
+    await page.waitForTimeout(2500)
+  }
+  await modal.locator('.cover-editor-button .submit').filter({hasText:'完成'}).click()
+  await modal.waitFor({state:'hidden'})
+}
+async function verifyEditor(page,plan){
+  await page.waitForFunction(t=>document.querySelector('input[placeholder="请输入稿件标题"]')?.value===t,plan.title)
+  need(await titleField(page).inputValue()===plan.title && compact(await editor(page).innerText())===compact(plan.description))
+  need(sameTags((await chips(page).allTextContents()).map(t=>t.trim()),plan.tags))
+  need((await disclosure(page).inputValue()).replace(/\s/g,'')===statement)
+  need(await page.locator('.cover-module-main:visible').count()===1)
+}
+export async function publish(job,config,browser){
+  const {verb,proof,...intent}=job
+  need(['lookup','submit'].includes(verb) && /^[a-f0-9]{64}$/.test(job.operation))
+  const folder=join(config.exports,job.operation),state=join(config.state,job.operation)
+  const file=join(state,'click.json'),marker=join(state,'submit.json')
+  const check=()=>{
+    need(Date.now()<job.deadline && job.deadline<=config.until && job.mid===config.mid && job.publicationSha===config.publicationSha)
+    need(JSON.stringify(read(configFile))===JSON.stringify(config))
+    const saved=read(marker)
+    need(Object.keys(saved).every(k=>saved[k]===intent[k]) && saved.materialSha===job.materialSha)
+  }
+  check()
+  const pending={...intent,status:'CHECK'}
+  if(verb==='lookup' && !fs.existsSync(file))return pending
+  const metadata=fs.readFileSync(join(config.inputs,job.operation,'metadata.json'))
+  need(hash(metadata)===proof.metadataSha)
+  const plan=JSON.parse(metadata)
+  need(plan.original===true && plan.noReprint===true && plan.aiDeclaration===statement && plan.tags.length>0 && plan.tags.length<=10)
+  need(plan.title===read(join(folder,'media.json')).title && plan.description.includes(`制作编号：${job.operation.slice(0,20)}`))
+  const ctx=await browser.newContext({storageState:config.session,locale:'zh-CN',viewport:{width:1440,height:1000}})
+  async function get(url){
+    const r=await ctx.request.get(url,{headers:{referer:origin+'/'},maxRedirects:0,timeout:10000})
+    need(r.ok());const body=await r.json();need(body.code===0);return body.data
+  }
+  async function owner(){
+    const who=await get('https://api.bilibili.com/x/web-interface/nav')
+    need(who.isLogin===true && String(who.mid)===job.mid);check()
+  }
+  async function archives(){
+    const data=await get(origin+'/x/web/archives?status=all&pn=1&ps=50&coop=1&interactive=1')
+    return (data.arc_audits??data.archives??data.list).map(r=>r.Archive??r)
+  }
+  const drafts=async()=> (await get(origin+'/x/vupre/web/draft/list')).filter(d=>d.title===plan.title)
+  await owner()
+  if(verb==='lookup'){
+    const work=reconcile(job,plan,read(file),await archives())
+    if(!work)return pending
+    const guest=await browser.newContext()
+    const page=await guest.newPage()
+    await page.goto(`https://www.bilibili.com/video/${work.bvid}/`,{waitUntil:'domcontentloaded',timeout:10000})
+    const url=new URL(page.url());need(url.origin==='https://www.bilibili.com' && url.pathname===`/video/${work.bvid}/`)
+    await page.locator('video').first().evaluate(async v=>{v.muted=true;await v.play()},{},{timeout:5000})
+    await page.waitForFunction(()=>document.querySelector('video')?.currentTime>1,null,{timeout:6000})
+    check();return {...intent,...work,status:'PUBLIC',bound:true,playable:true}
+  }
+  need(!fs.existsSync(file) && !(await drafts()).length && !(await archives()).some(a=>a.title===plan.title))
+  for(const [name,sha] of Object.entries(proof.files))need(hash(fs.readFileSync(join(folder,name)))===sha)
+  const page=await ctx.newPage(),upload=origin+'/platform/upload/video/frame'
+  await page.goto(upload,{waitUntil:'domcontentloaded'})
+  need(new URL(page.url()).origin===origin);check()
+  await populate(page,folder,plan);await verifyEditor(page,plan);await owner()
+  const [response]=await Promise.all([page.waitForResponse(r=>r.url().split('?')[0]===origin+'/x/vupre/web/draft/add' && r.request().method()==='POST'),
+    page.locator('.submit-draft').filter({hasText:'存草稿'}).click()])
+  need((await response.json()).code===0)
+  const token=response.request().postDataJSON().videos[0].filename
+  const matches=await drafts();need(matches.length===1 && numeric(String(matches[0].id)))
+  const id=String(matches[0].id),view=()=>get(origin+'/x/vupre/web/draft/view?id='+id)
+  verifyDraft(plan,await view(),token)
+  await page.goto(upload+'?type=draft&draftId='+id,{waitUntil:'domcontentloaded'})
+  await verifyEditor(page,plan);verifyDraft(plan,await view(),token)
+  need(new URL(page.url()).origin===origin && new URL(page.url()).searchParams.get('draftId')===id)
+  need(!(await archives()).some(a=>a.title===plan.title));await owner()
+  record(file,{...intent,at:Date.now(),id,tokenSha:hash(token)})
+  check();await page.locator('.submit-add').filter({hasText:'立即投稿'}).click({timeout:5000})
+  await page.waitForTimeout(6000) // Never click again, including on dialogs.
+  return pending
+}
+if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
+  need(process.geteuid()!==0 && process.env.DISPLAY===':111')
+  const config=read(configFile),job=read(0)
+  const {chromium}=createRequire(import.meta.url)(config.playwright)
+  const browser=await chromium.launch({headless:false,chromiumSandbox:true,executablePath:'/usr/bin/chromium-browser'})
+  try{process.stdout.write(JSON.stringify(await publish(job,config,browser)))}finally{await browser.close()}
+}

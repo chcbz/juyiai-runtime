@@ -1,0 +1,8 @@
+[Unit]
+Description=Owner video result adapter
+Requires=cyf-video-result.socket
+[Service]
+User=isp
+UMask=0077
+NoNewPrivileges=yes
+ExecStart=/opt/cyf/video/venv/bin/python -I /opt/cyf/video/tools/video-result/adapter.py /etc/cyf/video-result.json

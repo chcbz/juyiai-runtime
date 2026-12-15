@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import signal
 import stat
 import struct
 import subprocess
@@ -61,16 +62,22 @@ def driver(config, name, payload):
     path = Path(config[name])
     require(path.is_absolute() and path.resolve(strict=True) == path and path.is_file())
     require(path.stat().st_uid == 0 and not path.stat().st_mode & 0o022)
-    timeout = min(880, (payload['deadline'] - now()) / 1000)
+    timeout = min(27 if payload['verb']=='lookup' else 880, (payload['deadline'] - now()) / 1000)
     require(timeout > 0)
-    result = subprocess.run([str(path)], input=encode(payload), stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, timeout=timeout, check=True, cwd='/',
-                            env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'})
-    require(len(result.stdout) <= 65536)
-    return json.loads(result.stdout)
+    with subprocess.Popen([str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, start_new_session=True, cwd='/',
+                          env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}) as child:
+        try:
+            output, _ = child.communicate(encode(payload), timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGTERM)
+            raise
+        require(child.returncode == 0 and len(output) <= 65536)
+        return json.loads(output)
 
 
 def produce(config, request, invoke):
+    request = {**request, 'deadline':min(request['deadline'],now()+870000)}
     plan = invoke(config, 'prepare', request)
     if plan.get('status') == 'REJECTED':
         return plan
@@ -196,7 +203,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == '__main__':
     os.umask(0o077)
     # Co-installed trusted preflight.py, never loaded from a job directory.
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'conf/skills/bilibili-publish/scripts'))
     from preflight import inspect
     require(os.environ.get('LISTEN_PID') == str(os.getpid()) and os.environ.get('LISTEN_FDS') == '1')
     listener = socket.socket(fileno=3)

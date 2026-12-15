@@ -1,0 +1,42 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {verifyDraft,reconcile} from '../tools/video-result/publisher.mjs'
+const plan={title:'本期',description:'制作编号：01234567890123456789',tags:['甲','乙'],tid:42}
+const draft={title:plan.title,desc:plan.description,tag:'乙,甲',copyright:1,no_reprint:1,tid:42,cover:'saved',videos:[{filename:'token'}]}
+test('saved draft requires original video token, rights, cover and all metadata',()=>{
+  verifyDraft(plan,draft,'token')
+  for(const patch of [{tid:1},{title:'旧稿'},{desc:''},{cover:''},{no_reprint:0},{copyright:0},{season_id:1},{dtime:1},{tag:'甲'},{videos:[{filename:'other'}]}]){
+    assert.throws(()=>verifyDraft(plan,{...draft,...patch},'token'))
+  }
+})
+test('reconcile only one matching public issue created after the sealed click',()=>{
+  const job={materialSha:'a'.repeat(64),operation:'b'.repeat(64),mid:'123',deadline:20000}
+  const click={...job,at:10000},row={title:plan.title,desc:plan.description,aid:11,bvid:'BV1234567890',ctime:11,state:0}
+  assert.equal(reconcile(job,plan,click,[row]).aid,'11')
+  assert.equal(reconcile(job,plan,click,[]),null)
+  assert.equal(reconcile(job,plan,click,[{...row,state:1}]),null)
+  for(const patch of [{desc:'other'},{ctime:1},{ctime:30},{aid:0},{bvid:'bad'}])assert.throws(()=>reconcile(job,plan,click,[{...row,...patch}]))
+  assert.throws(()=>reconcile(job,plan,click,[row,row]))
+  assert.throws(()=>reconcile(job,plan,{...click,mid:'124'},[row]))
+})
+test('lookup path has no access to uploader and checks playback in an anonymous context',async t=>{
+  const {publish}=await import('../tools/video-result/publisher.mjs')
+  const fs=(await import('node:fs')).default
+  const {createHash}=await import('node:crypto')
+  const op='1'.repeat(64),now=Date.now(),deadline=now+60000
+  const config={inputs:'/inputs',state:'/state',exports:'/exports',mid:'123',publicationSha:'p',until:deadline}
+  const intent={operation:op,materialSha:'m',sourceSha:'s',publicationSha:'p',mid:'123',deadline}
+  const meta={...plan,original:true,noReprint:true,aiDeclaration:'含AI生成内容',description:'制作编号：'+op.slice(0,20)}
+  const files={'/etc/cyf/video-result.json':config,[`/state/${op}/submit.json`]:intent,[`/state/${op}/click.json`]:{...intent,at:now},
+    [`/inputs/${op}/metadata.json`]:meta,[`/exports/${op}/media.json`]:{title:plan.title}}
+  t.mock.method(fs,'readFileSync',p=>{assert.ok(files[p]);return Buffer.from(JSON.stringify(files[p]))})
+  t.mock.method(fs,'existsSync',p=>!!files[p])
+  const job={...intent,verb:'lookup',proof:{metadataSha:createHash('sha256').update(JSON.stringify(meta)).digest('hex')}}
+  const row={title:meta.title,desc:meta.description,aid:11,bvid:'BV1234567890',ctime:Math.floor(now/1000),state:0}
+  const request={get:async url=>({ok:()=>true,json:async()=>({code:0,data:url.endsWith('/nav')?{isLogin:true,mid:123}:{archives:[row]}})})}
+  let url,played=false
+  const page={goto:async u=>{url=u},url:()=>url,locator:()=>({first:()=>({evaluate:async()=>{played=true}})}),waitForFunction:async()=>assert.ok(played)}
+  const browser={newContext:async args=>args?{request}:{newPage:async()=>page}}
+  assert.equal((await publish(job,config,browser)).status,'PUBLIC');assert.ok(played)
+  row.state=1;played=false;assert.equal((await publish(job,config,browser)).status,'CHECK');assert.ok(!played)
+})
