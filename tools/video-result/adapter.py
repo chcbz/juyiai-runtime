@@ -149,6 +149,9 @@ def handle(config, verb, data, inspect, invoke=driver):
     if verb == 'submit':
         if invoke is driver:
             require(load_config() == config)
+            if 'editorial' in config:
+                from editorial import check_approval
+                check_approval(config,proof,Path(config['inputs'])/data['operation'])
         store(marker, intent)
     elif not marker.exists():
         return {**reply, 'status':'UNKNOWN'}

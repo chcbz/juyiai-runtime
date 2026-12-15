@@ -84,6 +84,11 @@ export async function publish(job,config,browser){
   const check=()=>{
     need(Date.now()<job.deadline && job.deadline<=config.until && job.mid===config.mid && job.publicationSha===config.publicationSha)
     need(JSON.stringify(read(configFile))===JSON.stringify(config))
+    if(verb==='submit' && config.editorial){
+      const raw=fs.readFileSync(join(config.editorial.approvals,job.operation+'.json'))
+      const sources=fs.readFileSync(join(config.inputs,job.operation,'sources.json'))
+      need(hash(sources)===proof.sourcesSha && JSON.parse(sources).approvalSha===hash(raw) && JSON.parse(raw).until>Date.now())
+    }
     const saved=read(marker)
     need(Object.keys(saved).every(k=>saved[k]===intent[k]) && saved.materialSha===job.materialSha)
   }
