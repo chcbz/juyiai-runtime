@@ -1,6 +1,6 @@
 /** Opt-in substitution of one verified ordinary platform image package. A package
  * name, a prompt, or a locally installed script alone never opens host egress. */
-import { skillDigest, skillSha, NATIVE_SKILL_SCRIPT_POLICY } from './skill-executor.mjs'
+import { skillDigest, skillSha, NATIVE_CAPABILITY_POLICY, NATIVE_SKILL_SCRIPT_POLICY } from './skill-executor.mjs'
 import { assertFileAuthConfig } from './model-auth.mjs'
 import { nativeImagesEndpoint } from './native-image-transport.mjs'
 import { prepareNativeImageInvocation } from './native-image-invocation.mjs'
@@ -50,7 +50,7 @@ export function selectNativeImageTool({ command, entries, store, settings, chatP
   // A rollout cannot reinterpret a turn already started using the script catalog.
   if (!previous && store.read('native-thread')) return null
   if (matches.length !== 1 || entries.length !== 1 || command.skills.length !== 1
-      || command.toolPolicyRef !== NATIVE_SKILL_SCRIPT_POLICY || command.privateTools != null
+      || ![NATIVE_SKILL_SCRIPT_POLICY, NATIVE_CAPABILITY_POLICY].includes(command.toolPolicyRef) || command.privateTools != null
       || !['TASK', 'PRIVATE'].includes(command.scope.kind) || !command.outputs.mimeTypes.includes('image/png')) fail('NATIVE_IMAGE_AUTHORIZATION_INVALID')
   const { descriptor } = matches[0], { skill, executionBinding } = command.skills[0]
   if (skill.key !== descriptor.skillKey || skill.packageSha256 !== descriptor.packageSha256

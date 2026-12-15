@@ -1,3 +1,4 @@
+import { prepareNativeImageInvocation } from './native-image-invocation.mjs'
 import { imageParentEffortFallback, selectNativeImageTool, nativeImageToolPolicy, nativeImageRouteDigest, nativeImageToolDefinition, pinnedImageOperation } from './native-image-tool.mjs'
 import { nativeImagesEndpoint } from './native-image-transport.mjs'
 import { measuredCostRouteReference } from './metered-cost-route.mjs'
@@ -39,6 +40,19 @@ export function imageCapability(nativeImage) {
 }
 export const imageAdapter = {
   matches:pinnedImageOperation, prepare, hasBinding:store => Boolean(store.read('native-image-binding')),
+  async direct(request, context) {
+    const { settings, chatProvider, subjectHome, fetchFn } = context
+    const { command, entries, store, checkActive, signal } = request
+    const operation = pinnedImageOperation(entries[0].descriptor, settings)
+    if (operation !== 'generate' || command.parameters.operation !== `images.${operation}` || store.read('native-image-start'))
+      fail('NATIVE_IMAGE_AUTHORIZATION_INVALID')
+    const configReadback = await context.configReadback()
+    if (selectNativeImageTool({ command, entries, store, settings, chatProvider, configReadback }) !== operation)
+      fail('NATIVE_IMAGE_AUTHORIZATION_INVALID')
+    const invoke = prepareNativeImageInvocation({ operation, model: settings.model, pricing: settings, store, checkActive,
+      childRouteSha256: nativeImageRouteDigest(operation, settings, chatProvider), subjectHome, chatProvider, configReadback, fetchFn })
+    return invoke({ prompt: command.parameters.text, signal })
+  },
   bind(request, context) {
     const operation = selectNativeImageTool({...request,...context,configReadback:context.configReadback()})
     if (!operation) return null

@@ -26,6 +26,7 @@ export const executionScopeValid = scope => object(scope)
   && BigInt(scope.conversationGeneration) <= 9223372036854775807n
   && (scope.kind === 'PRIVATE' ? scope.taskId === null : scope.kind === 'TASK' && skillId(scope.taskId))
 
+export const NATIVE_CAPABILITY_POLICY = 'NATIVE_CAPABILITY_V1'
 export const NATIVE_PROGRAM_POLICY = 'NATIVE_PROGRAM_V1'
 export const NATIVE_LOCAL_FILES_POLICY = 'NATIVE_LOCAL_FILES_V1'
 export const NATIVE_DOMAIN_API_POLICY = 'NATIVE_DOMAIN_API_V1'
@@ -39,7 +40,7 @@ export function parseSkillCommand(raw) {
       || ['taskId', 'conversationId', 'conversationGeneration'].some(key => Object.hasOwn(value, key))
       || !['executionId', 'runId', 'commandId', 'messageId'].every(key => skillId(value[key]))
       || !executionScopeValid(value.scope)
-      || !skillSha(value.snapshotDigest) || ![NATIVE_LOCAL_FILES_POLICY, NATIVE_SKILL_SCRIPT_POLICY, NATIVE_DOMAIN_API_POLICY, NATIVE_PROGRAM_POLICY].includes(value.toolPolicyRef)
+      || !skillSha(value.snapshotDigest) || ![NATIVE_LOCAL_FILES_POLICY, NATIVE_SKILL_SCRIPT_POLICY, NATIVE_DOMAIN_API_POLICY, NATIVE_PROGRAM_POLICY, NATIVE_CAPABILITY_POLICY].includes(value.toolPolicyRef)
       || !object(value.parameters) || typeof value.instruction !== 'string' || !value.instruction.trim()
       || !Array.isArray(value.inputRefs) || !value.inputRefs.every(skillId) || new Set(value.inputRefs).size !== value.inputRefs.length
       || !object(value.outputs) || !Array.isArray(value.outputs.mimeTypes)
@@ -47,7 +48,12 @@ export function parseSkillCommand(raw) {
       || !Array.isArray(value.skills)) fail('SKILL_COMMAND_INVALID')
   if (value.toolPolicyRef !== NATIVE_LOCAL_FILES_POLICY && value.skills.length === 0) fail('SKILL_COMMAND_INVALID')
   value.outputs = { ...value.outputs, dataSchema: value.outputs.dataSchema ?? null }
-  if (value.toolPolicyRef === NATIVE_PROGRAM_POLICY && (value.scope.kind !== "TASK" || value.skills.length !== 1 || value.outputs.dataSchema !== null || !value.outputs.artifactsRequired || value.outputs.mimeTypes.length !== 1 || Object.hasOwn(value, "usageMode"))) fail("SKILL_COMMAND_INVALID")
+  if ([NATIVE_PROGRAM_POLICY, NATIVE_CAPABILITY_POLICY].includes(value.toolPolicyRef) && (value.scope.kind !== "TASK" || value.skills.length !== 1 || value.outputs.dataSchema !== null || !value.outputs.artifactsRequired || value.outputs.mimeTypes.length !== 1 || Object.hasOwn(value, "usageMode"))) fail("SKILL_COMMAND_INVALID")
+  if (value.toolPolicyRef === NATIVE_CAPABILITY_POLICY) {
+    const p = value.parameters
+    if (value.inputRefs.length || Object.keys(p).sort().join(',') !== 'mode,operation,text' || p.mode !== 'capability'
+        || !skillId(p.operation) || typeof p.text !== 'string' || !p.text.trim()) fail('SKILL_COMMAND_INVALID')
+  }
   const installations = new Set()
   for (const item of value.skills) {
     const skill = item?.skill

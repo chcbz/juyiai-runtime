@@ -4,8 +4,8 @@ import { closeSync, openSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs
 import { resolve } from 'node:path'
 import { nativeToolchainMountArgs, prepareProgramToolchain, validateNativeExecutionToolchain } from './native-execution-profile.mjs'
 import { verifyBwrapIdentity } from './isolated-engine-profile.mjs'
-import { NATIVE_PROGRAM_POLICY, skillId, skillDigest, skillHash } from './skill-executor.mjs'
-import { validateNativeOutputSnapshot } from './native-output-format.mjs'
+import { NATIVE_PROGRAM_POLICY, skillId } from './skill-executor.mjs'
+import { persistFixedOutput } from './fixed-output.mjs'
 
 const limit = 8 * 1024 * 1024
 const failure = () => Object.assign(new Error('NATIVE_EXECUTION_TURN_FAILED'), { code: 'NATIVE_EXECUTION_TURN_FAILED' })
@@ -169,23 +169,7 @@ export async function runProgram(request, profile) {
       return executeOffline(request, profile)
     })
     checkActive()
-    const mime = command.outputs.mimeTypes[0]
-    const extension = { 'application/pdf': 'pdf', 'image/png': 'png', 'text/plain': 'txt', 'text/markdown': 'md', 'application/json': 'json',
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document':'docx',
-      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':'xlsx',
-      'application/vnd.openxmlformats-officedocument.presentationml.presentation':'pptx' }[mime] || 'bin'
-    const name = `result.${extension}`
-    // A program has one bounded stdout, no model turn or mutable draft. Keep the
-    // existing output ID and fsynced result, without copying through /outputs or
-    // manufacturing model call/selection journals. Only the result is recoverable.
-    const outputId = `output_${skillDigest({ threadId: command.commandId, turnId: command.messageId, callId: 'program-output' })}`
-    const artifact = { outputId, displayName: name, contentMimeType: mime, sha256: skillHash(bytes), byteLength: String(bytes.length) }
-    store.writeBlob(outputId, bytes)
-    const blob = store.verifyBlob(outputId, artifact)
-    if (await validateNativeOutputSnapshot(blob.path, mime) !== mime) throw failure()
-    checkActive()
-    return store.persistNativeResult({ data: null, artifacts: [artifact], effectDependencies: [],
-      inputReceipts: inputs.map(({ inputRef, sha256 }) => ({ inputRef, sha256, carrier: 'local-file', delivery: 'DELIVERED' })) })
+    return await persistFixedOutput(request, bytes, 'program-output')
   } catch (error) {
     checkActive()
     if (signal?.aborted) throw Object.assign(failure(), { code: 'SKILL_LEASE_UNCERTAIN' })

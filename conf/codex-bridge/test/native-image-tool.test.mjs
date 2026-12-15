@@ -1,12 +1,12 @@
 import { toolResultContent } from '../tool-result-preview.mjs'
-import { bindInstalledCapability } from '../native-installed-capability.mjs'
+import { bindInstalledCapability, runDirectCapability } from '../native-installed-capability.mjs'
 import { imageCapability } from '../native-image-adapter.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { imageParentEffortFallback, nativeImageRouteDigest, nativeImageToolDefinition, selectNativeImageTool, validateNativeImageSettings } from '../native-image-tool.mjs'
-import { NATIVE_SKILL_SCRIPT_POLICY, skillDigest, skillHash } from '../skill-executor.mjs'
+import { NATIVE_CAPABILITY_POLICY, parseSkillCommand, NATIVE_SKILL_SCRIPT_POLICY, skillDigest, skillHash } from '../skill-executor.mjs'
 import { SkillExecutionStore } from '../skill-execution-store.mjs'
 import { SkillUsageDelivery } from '../skill-usage-delivery.mjs'
 import { runNativeExecution } from '../native-execution.mjs'
@@ -85,7 +85,7 @@ test('image reference routes separate model, mode, package, gateway and tier but
   assert.notDeepEqual(nativeImageToolDefinition('generate'),nativeImageToolDefinition('edit'))
 })
 for (const kind of ['TASK', 'PRIVATE']) for (const op of ['generate', 'edit']) test(`${kind} ${op} substitutes only the pinned operation and proposes the staged PNG`, async t => {
-  const { select, configReadback, rootDir } = fixture(t, kind, op, false, true)
+  const { select, configReadback, rootDir, scope } = fixture(t, kind, op, false, true)
   const { store, command, settings, chatProvider } = select
   const operation = selectNativeImageTool(select)
   assert.equal(operation, op)
@@ -143,7 +143,7 @@ for (const kind of ['TASK', 'PRIVATE']) for (const op of ['generate', 'edit']) t
 })
 
 for (const [kind, op] of [['TASK', 'generate'], ['PRIVATE', 'edit']]) test(`${kind} native ${op}: Agent can choose offline processing and stage only the derivative`, async t => {
-  const { select, configReadback, rootDir } = fixture(t, kind, op, true)
+  const { select, configReadback, rootDir, scope } = fixture(t, kind, op, true)
   const { command, store, settings, chatProvider, entries } = select
   const operation = selectNativeImageTool(select)
   const run = offlinePackage(entries[0].descriptor.packageRoot)
@@ -263,4 +263,48 @@ for (const metered of [false,true]) test(`metered=${metered}: independent host I
     assert.deepEqual(await lane.deliverPendingUsage(false), [])
   }
   assert.deepEqual(phases, metered?['STARTED','TERMINAL']:['CHAT:STARTED', 'STARTED', 'CHAT:TERMINAL', 'TERMINAL'])
+})
+
+function directFixture(t) {
+  const { select, configReadback, rootDir, scope } = fixture(t, 'TASK', 'generate', false, false, 'arbitrary-name')
+  const command = parseSkillCommand({ ...select.command, toolPolicyRef: NATIVE_CAPABILITY_POLICY,
+    parameters: { mode: 'capability', operation: 'images.generate', text: 'a bird' } })
+  const store = new SkillExecutionStore({ rootDirectory: resolve(rootDir, 'direct'), scope: { ...scope, apiOrigin }, command })
+  const request = { command, store, entries: select.entries, inputs: [], checkActive() {}, mayStartTurn: true }
+  const calls = []
+  const context = { settings: select.settings, chatProvider: select.chatProvider, configReadback, subjectHome: rootDir,
+    async fetchFn(url, options) {
+      calls.push([url, JSON.parse(options.body)])
+      const response = new Response(JSON.stringify({ usage: { total_tokens: 7 }, data: [{ b64_json: png.toString('base64') }] }),
+        { headers: { 'Content-Type': 'application/json' } })
+      Object.defineProperty(response, 'url', { value: url })
+      return response
+    } }
+  return { request, context, calls }
+}
+test('direct fixed TASK: one verified provider file, usage, no model turn, no replay', async t => {
+  const { request, context, calls } = directFixture(t)
+  const result = await runDirectCapability(request, context)
+  assert.equal(result.result.artifacts[0].sha256, skillHash(png))
+  const { store } = request
+  assert.equal(store.read('native-thread'), null)
+  assert.equal(store.read('native-turn'), null)
+  const { invocationId } = store.read('native-image-start')
+  assert.equal(store.read(`provider-usage-${invocationId}-terminal`).evidence.usage.total_tokens, 7)
+  assert.deepEqual(store.loadResult(), result)
+  await assert.rejects(runDirectCapability(request, context))
+  assert.deepEqual(calls, [['https://gateway.example/v1/images/generations', { model:'image-model', prompt:'a bird', n:1, output_format:'png' }]])
+})
+test('direct order never retries an ambiguous provider call or accepts arbitrary authority', async t => {
+  const { request, context, calls } = directFixture(t)
+  const { command } = request
+  for (const change of [{ inputRefs: ['other'] }, { parameters: { ...command.parameters, url:'https://example.org' } },
+      { scope: { ...command.scope, kind:'PRIVATE', taskId:null } }, { usageMode:'RESPONSE_V2', captureProtocol:'METERED_CAPTURE_V2' }])
+    assert.throws(() => parseSkillCommand({ ...command,...change }))
+  await assert.rejects(runDirectCapability({ ...request, mayStartTurn:false }, context))
+  await assert.rejects(runDirectCapability(request, { ...context, settings:null }))
+  await assert.rejects(runDirectCapability(request, { ...context, fetchFn: async () => { calls.push('lost'); throw new Error() } }))
+  await assert.rejects(runDirectCapability(request, context))
+  assert.deepEqual(calls, ['lost'])
+  assert.equal(request.store.loadResult(), null)
 })

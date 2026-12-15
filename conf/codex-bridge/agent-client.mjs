@@ -1,5 +1,5 @@
 import { modelIdle, prepareModel } from './model-candidate.mjs'
-import { bindInstalledCapability } from './native-installed-capability.mjs'
+import { bindInstalledCapability, runDirectCapability } from './native-installed-capability.mjs'
 import { onNewInstallation, storeLocalRunnerReadback, loadLocalRunnerReadback, certifyNativeRelease, loadNativeRelease, certifyTypedRelease, loadTypedRelease } from './native-release-readiness.mjs'
 import { validateNativeImageSettings } from './native-image-tool.mjs'
 import { readModelAuthFile } from './model-auth.mjs'
@@ -50,7 +50,7 @@ import { SkillInstallManager, WORK_RESULT_RECEIPT_TYPE, defaultSkillInstallState
 import { materialProfileFromInputCarriers } from './skill-config-candidate.mjs'
 import { hostSkillSlots, SkillConversationLane } from './skill-conversation.mjs'
 import { runProgram } from "./program-executor.mjs"
-import { NATIVE_PROGRAM_POLICY } from "./skill-executor.mjs"
+import { NATIVE_PROGRAM_POLICY, NATIVE_CAPABILITY_POLICY } from "./skill-executor.mjs"
 import { messageDeviceForState, openMessageTools, pollNativeMessages } from './native-message.mjs'
 import { pollNativeVideos } from "./native-video.mjs"
 import { comparePreparedInstructionConfiguration, measureInstalledInstructionConfiguration, measureInstalledScopeConfiguration, compareProspectiveTaskConfiguration, nativeExecutionRequestBinding, runNativeExecution } from './native-execution.mjs'
@@ -4299,16 +4299,20 @@ export const bindMeasuredSkillSession = (state, binding) => {
           if (!profileRuntime) throw new AgentProtocolError('NATIVE_EXECUTION_PROFILE_UNAVAILABLE', 'Isolated execution profile is unavailable')
           // Pin the baseline shell/file tools and the actual runtime Node, not all host programs.
           // The profile rechecks this manifest before mounting each execution.
-          await initializeNativeToolchain(profileRuntime)
+          const direct = request.command.toolPolicyRef === NATIVE_CAPABILITY_POLICY
+          if (!direct) await initializeNativeToolchain(profileRuntime)
           if (request.command.toolPolicyRef === NATIVE_PROGRAM_POLICY) return runProgram(request, profileRuntime)
           const chatProvider = runtimeFileAuthProvider(state.profile)
           let config
           const subjectConfig = () => {
-            if (config === undefined) config = request.command.toolPolicyRef === NATIVE_SKILL_SCRIPT_POLICY && request.entries.length
+            if (config === undefined) config = (direct || request.command.toolPolicyRef === NATIVE_SKILL_SCRIPT_POLICY) && request.entries.length
               ? readNativeSkillSubjectConfig({ file: state.profile.skillExecutionConfigFile, scope: binding.scope }) : null
             return config
           }
           const settings = state.profile.nativeImage ?? validateNativeImageSettings(subjectConfig()?.nativeImage)
+          // Reuse verified provider configuration; no thread/start or turn/start.
+          if (direct) return runDirectCapability(request, { settings, chatProvider, subjectHome: state.profile.codexHome,
+            fetchFn: globalThis.fetch, configReadback: async () => (state.appServerAdapter ?? await state.ensureAppServer?.())?.readback?.config })
           const bound = bindInstalledCapability(request, {settings, chatProvider, parentProfile:state.profile,
             configReadback:() => state.appServerAdapter?.readback?.config, subjectHome:state.profile.codexHome, fetchFn:globalThis.fetch})
           const skillConfiguration = bound ? [] : resolveNativeSkillConfiguration(request.command, request.entries, subjectConfig())
