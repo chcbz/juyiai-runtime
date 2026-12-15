@@ -79,7 +79,7 @@ async function hash(file) {
   return h.digest('hex')
 }
 
-export async function renderMotion({title, segments, font, output, ffmpeg='ffmpeg', drawSvg, cover}) {
+export async function renderMotion({title, segments, font, output, ffmpeg='ffmpeg', drawSvg, cover, renderScene}) {
   const scenes = plan(segments.map(s=>s.narration)), buffers = [], subtitles = []
   const pcm = ['-f','s16le','-ar','48000','-ac','1']
   for (const [i,s] of scenes.entries()) {
@@ -113,6 +113,15 @@ export async function renderMotion({title, segments, font, output, ffmpeg='ffmpe
   try {
     proc.stdio[3].end(Buffer.concat(buffers))
     for (const [i,s] of scenes.entries()) {
+      if (renderScene) {
+        let bytes = 0
+        for await (const chunk of renderScene(i,s)) {
+          bytes += chunk.length
+          await new Promise((resolve,reject)=>proc.stdin.write(chunk,e=>e?reject(e):resolve()))
+        }
+        if (bytes !== s.frames*1920*1080*4) throw Error(`incomplete scene ${i+1}`)
+        continue
+      }
       for (let f=0; f<s.frames; f++) {
         const cue=s.cues.findLast(c=>c.at<=f)
         const image=raster(drawSvg(i,f/s.frames,cue.text,(s.start+f)/fps),font)

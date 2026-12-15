@@ -25,3 +25,24 @@ test('preserve all text when splitting long captions for small screens',()=>{
   assert.ok(sliced.every(c=>c.text.length<=20))
   assert.equal(sliced.map(c=>c.text).join(''),text)
 })
+
+import { fileURLToPath } from 'node:url'
+import { source, overlay, renderBroadcast } from '../conf/skills/video-create/scripts/broadcast.mjs'
+
+test('play credited local assets in order; only absent media permits illustration',()=>{
+  const path=fileURLToPath(import.meta.url)
+  const shot=kind=>({credit:'archive',media:{kind,path}})
+  assert.deepEqual([shot('video'),{},shot('photo')].map(source),['video','illustration','photo'])
+  assert.throws(()=>source({...shot('photo'),credit:' '}))
+  assert.throws(()=>source(shot('playlist')))
+  assert.throws(()=>source({credit:'archive',media:{kind:'video',path:'https://invalid.example/movie'}}))
+  assert.throws(()=>renderBroadcast({segments:[{}]}),/missing fallback/)
+})
+
+test('escape untrusted captions and mark illustrations explicitly',()=>{
+  const fields={label:'回顾',heading:'<image/>',credit:'A&B'}
+  const svg=overlay(fields,'<script/>',false)
+  assert.match(svg,/A&amp;B/)
+  assert.doesNotMatch(svg,/<script|<image/)
+  assert.match(overlay(fields,'字幕',true),/示意图/)
+})
