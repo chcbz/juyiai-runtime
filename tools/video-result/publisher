@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 umask 077
+export VIDEO_PLATFORM_DISPLAY_NUMBER=112
 export HOME=/home/isp
 [[ $(id -un) == isp ]]
 exec 7>>/home/isp/wsps/daily/projects/ai-storm/stable/state/aliyun-session-monitor/monitor.lock

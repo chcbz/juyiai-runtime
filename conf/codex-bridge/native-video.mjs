@@ -87,7 +87,7 @@ async function run(state) {
     need(res.ok && body?.requestId===id && body.protocolVersion===1 && body.code==='E0')
     return body.data
   }
-  const adapter=(verb,args)=>local(socket,verb,args,AbortSignal.timeout(Math.max(1,Math.min(args.deadline-Date.now(),verb==='lookup'?30000:900000))))
+  const adapter=(verb,args)=>local(socket,verb,args,AbortSignal.timeout(Math.max(1,Math.min(args.deadline-Date.now(),verb==='lookup'?130000:900000))))
   await videoStep({selection,until,current,adapter,post})
 }
 export function pollNativeVideos(state) {

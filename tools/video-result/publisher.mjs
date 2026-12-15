@@ -49,7 +49,7 @@ async function populate(page,folder,plan){
   const tag=page.getByPlaceholder('按回车键Enter创建标签',{exact:true}).first()
   for(const value of plan.tags){
     await tag.fill(value);await tag.press('Enter')
-    await page.locator('#tag-container').getByText(value,{exact:true}).waitFor()
+    await chips(page).filter({hasText:value}).first().waitFor()
   }
   await disclosure(page).click()
   await page.locator('.statement-main .bcc-option:visible').filter({hasText:/^\s*含\s*AI\s*生成内容\s*$/}).click()
@@ -75,9 +75,36 @@ async function verifyEditor(page,plan){
   need(await titleField(page).inputValue()===plan.title && compact(await editor(page).innerText())===compact(plan.description))
   need(sameTags((await chips(page).allTextContents()).map(t=>t.trim()),plan.tags))
   need((await disclosure(page).inputValue()).replace(/\s/g,'')===statement)
+  need((await page.locator('.video-human-type .select-controller').innerText()).trim()===plan.category)
   need(await page.locator('.cover-module-main:visible').count()===1)
 }
-export async function publish(job,config,browser){
+// Only the independent public page is allowed in this context. The Runtime
+// checks the anonymous view API separately before reporting PUBLIC to the API.
+export async function verifyPlayback(browser,work,mid){
+  const guest=await browser.newContext({locale:'zh-CN'})
+  try{
+    const page=await guest.newPage(),link=`https://www.bilibili.com/video/${work.bvid}/`
+    const original=()=>{const u=new URL(page.url());return u.origin==='https://www.bilibili.com' && u.pathname===`/video/${work.bvid}/`}
+    let response=await page.goto(link,{waitUntil:'domcontentloaded',timeout:20000})
+    // Some guest pages reload themselves. Never submit a challenge or replay requests.
+    if(response?.status()===412 && original()){
+      response=await page.waitForResponse(r=>r.request().isNavigationRequest() && r.frame()===page.mainFrame() && r.url().split('?')[0]===link,{timeout:52000})
+    }
+    if(!response?.ok() || !original())return false
+    await page.waitForFunction(()=>window.__INITIAL_STATE__?.videoData?.bvid,null,{timeout:8000})
+    const data=await page.evaluate(()=>{
+      const v=window.__INITIAL_STATE__.videoData
+      return {aid:v.aid,bvid:v.bvid,mid:v.owner?.mid,title:v.title,state:v.state,pay:v.rights?.pay,duration:v.duration}
+    })
+    if(data.state!==0 || data.pay!==0 || !(data.duration>0))return false
+    need(data.bvid===work.bvid && String(data.aid)===work.aid && String(data.mid)===mid && data.title===work.title)
+    const player=page.locator('video').first()
+    const started=await player.evaluate(v=>{v.muted=true;v.play().catch(()=>{});return v.currentTime},null,{timeout:12000})
+    await page.waitForFunction(start=>{const v=document.querySelector('video');return v && !v.paused && !v.error && v.readyState>=2 && v.currentTime>start+1},started,{timeout:10000})
+    return original()
+  }finally{await guest.close()}
+}
+export async function publish(job,config,browser,viewer=browser){
   const {verb,proof,...intent}=job
   need(verb!=='submit' || config.allowPublicSubmission===true)
   need(['lookup','submit'].includes(verb) && /^[a-f0-9]{64}$/.test(job.operation))
@@ -120,18 +147,7 @@ export async function publish(job,config,browser){
   if(verb==='lookup'){
     const work=reconcile(job,plan,read(file),await archives())
     if(!work)return pending
-    const guest=await browser.newContext()
-    const page=await guest.newPage()
-    await page.goto(`https://www.bilibili.com/video/${work.bvid}/`,{waitUntil:'domcontentloaded',timeout:10000})
-    const url=new URL(page.url());need(url.origin==='https://www.bilibili.com' && url.pathname===`/video/${work.bvid}/`)
-    const response=await guest.request.get(`https://api.bilibili.com/x/web-interface/view?bvid=${work.bvid}`,
-      {headers:{referer:page.url()},maxRedirects:0,timeout:10000})
-    if(!response.ok())return pending
-    const {code,data}=await response.json()
-    if(code!==0 || data?.state!==0 || data.rights?.pay!==0 || !(data.duration>0))return pending
-    need(data.bvid===work.bvid && String(data.aid)===work.aid && String(data.owner?.mid)===job.mid && data.title===work.title)
-    await page.locator('video').first().evaluate(async v=>{v.muted=true;await v.play()},{},{timeout:5000})
-    await page.waitForFunction(()=>document.querySelector('video')?.currentTime>1,null,{timeout:6000})
+    if(!await verifyPlayback(viewer,work,job.mid))return pending
     check();return {...intent,...work,status:'PUBLIC',bound:true,playable:true}
   }
   need(!fs.existsSync(file) && !(await drafts()).length && !(await archives()).some(a=>a.title===plan.title))
@@ -157,10 +173,17 @@ export async function publish(job,config,browser){
   return pending
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
-  need(process.geteuid()!==0 && process.env.DISPLAY===':111')
+  need(process.geteuid()!==0 && [':111',':112'].includes(process.env.DISPLAY))
   const config=read(configFile),job=read(0)
   need(job.verb==='lookup' || (job.verb==='submit' && config.allowPublicSubmission===true))
   const {chromium}=createRequire(import.meta.url)(config.playwright)
   const browser=await chromium.launch({headless:false,chromiumSandbox:true,executablePath:'/usr/bin/chromium-browser'})
-  try{process.stdout.write(JSON.stringify(await publish(job,config,browser)))}finally{await browser.close()}
+  let viewer
+  try{
+    if(job.verb==='lookup' && config.guestChrome){
+      need(config.guestChrome.startsWith('/') && hash(fs.readFileSync(config.guestChrome))===config.guestChromeSha256)
+      viewer=await chromium.launch({headless:false,chromiumSandbox:true,executablePath:config.guestChrome})
+    }
+    process.stdout.write(JSON.stringify(await publish(job,config,browser,viewer)))
+  }finally{try{await viewer?.close()}finally{await browser.close()}}
 }

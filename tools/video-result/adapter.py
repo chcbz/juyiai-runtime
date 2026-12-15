@@ -62,7 +62,7 @@ def driver(config, name, payload):
     path = Path(config[name])
     require(path.is_absolute() and path.resolve(strict=True) == path and path.is_file())
     require(path.stat().st_uid == 0 and not path.stat().st_mode & 0o022)
-    timeout = min(27 if payload['verb']=='lookup' else 880, (payload['deadline'] - now()) / 1000)
+    timeout = min(125 if payload['verb']=='lookup' else 880, (payload['deadline'] - now()) / 1000)
     require(timeout > 0)
     command = [str(path)]
     if path == Path(__file__).resolve().with_name('preparation'):

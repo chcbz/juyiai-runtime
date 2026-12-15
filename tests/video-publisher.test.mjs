@@ -35,15 +35,19 @@ test('lookup path has no access to uploader and checks playback in an anonymous 
   const row={title:meta.title,desc:meta.description,aid:11,bvid:'BV1234567890',ctime:Math.floor(now/1000),state:0}
   const request={get:async url=>({ok:()=>true,json:async()=>({code:0,data:url.endsWith('/nav')?{isLogin:true,mid:123}:{archives:[row]}})})}
   let url,played=false
-  const page={goto:async u=>{url=u},url:()=>url,locator:()=>({first:()=>({evaluate:async()=>{played=true}})}),waitForFunction:async()=>assert.ok(played)}
-  const view={...row,owner:{mid:123},rights:{pay:0},duration:49}
-  const guest={get:async path=>{assert.equal(path,'https://api.bilibili.com/x/web-interface/view?bvid='+row.bvid)
-    return {ok:()=>true,json:async()=>({code:0,data:view})}}}
-  const browser={newContext:async args=>args?{request}:{request:guest,newPage:async()=>page}}
-  view.rights.pay=1;assert.equal((await publish(job,config,browser)).status,'CHECK');assert.ok(!played)
-  view.rights.pay=0;view.owner.mid=456;await assert.rejects(publish(job,config,browser));assert.ok(!played)
-  view.owner.mid=123
-  assert.equal((await publish(job,config,browser)).status,'PUBLIC');assert.ok(played)
+  const view={...row,mid:123,pay:0,duration:49}
+  let status=200,reloaded=0,closed=0
+  const page={goto:async u=>{url=u;return {ok:()=>status===200,status:()=>status}},url:()=>url,
+    waitForResponse:async()=>{reloaded++;return {ok:()=>true}},evaluate:async()=>view,
+    locator:()=>({first:()=>({evaluate:async()=>{played=true;return 5}})}),
+    waitForFunction:async(fn,start)=>{if(start!==null){assert.equal(start,5);assert.ok(played)}}}
+  const browser={newContext:async args=>{assert.ok(Object.hasOwn(args,'storageState'));return {request}}}
+  const viewer={newContext:async args=>{assert.ok(!Object.hasOwn(args,'storageState'));return {newPage:async()=>page,close:async()=>closed++}}}
+  const run=()=>publish(job,config,browser,viewer)
+  view.pay=1;assert.equal((await run()).status,'CHECK');assert.ok(!played)
+  view.pay=0;view.mid=456;await assert.rejects(run());assert.ok(!played)
+  view.mid=123;status=403;assert.equal((await run()).status,'CHECK');assert.ok(!played)
+  status=412;assert.equal((await run()).status,'PUBLIC');assert.ok(played);assert.equal(reloaded,1);assert.equal(closed,4)
   row.state=1;played=false;assert.equal((await publish(job,config,browser)).status,'CHECK');assert.ok(!played)
 })
 test('render-only host refuses even an explicit submit before reading files or using a browser',async()=>{
