@@ -1,0 +1,213 @@
+"""Host-only, systemd socket-activated video handoff. No HTTP listener on the network."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import time
+from http.server import BaseHTTPRequestHandler
+
+
+def require(ok):
+    if not ok:
+        raise ValueError('unconfirmed video operation')
+
+
+def encode(obj):
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha(value):
+    return isinstance(value, str) and re.fullmatch('[0-9a-f]{64}', value)
+
+
+def now():
+    return time.time_ns() // 1000000
+
+
+def store(path, obj):
+    # Exclusive append-only receipts. A crash or partial file never grants a retry.
+    with path.open('xb') as stream:
+        stream.write(encode(obj))
+        stream.flush()
+        os.fsync(stream.fileno())
+    fd = os.open(path.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def private(path, directory=False):
+    require(path.is_absolute() and path.resolve(strict=True) == path)
+    info = path.stat()
+    require(info.st_uid == os.geteuid() and not info.st_mode & 0o077)
+    require(stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode))
+    return path
+
+
+def driver(config, name, payload):
+    # Only fixed, operator-provisioned executables. No commands, flags or paths from the brief.
+    path = Path(config[name])
+    require(path.is_absolute() and path.resolve(strict=True) == path and path.is_file())
+    require(path.stat().st_uid == 0 and not path.stat().st_mode & 0o022)
+    timeout = min(880, (payload['deadline'] - now()) / 1000)
+    require(timeout > 0)
+    result = subprocess.run([str(path)], input=encode(payload), stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, timeout=timeout, check=True, cwd='/',
+                            env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'})
+    require(len(result.stdout) <= 65536)
+    return json.loads(result.stdout)
+
+
+def produce(config, request, invoke):
+    plan = invoke(config, 'prepare', request)
+    if plan.get('status') == 'REJECTED':
+        return plan
+    op = request['operation']
+    require(plan['operation'] == op and plan['sourceSha'] == request['sourceSha'])
+    require(plan['rightsCleared'] is True and plan['aiDeclared'] is True)
+    require(sha(plan['metadataSha']) and sha(plan['sourcesSha']))
+    folder = private(Path(config['exports']), True)/op
+    args = dict(plan=plan, input=str(Path(config['inputs'])/op), output=str(folder),
+                font=config['font'], ffmpeg=config['ffmpeg'])
+    subprocess.run([config['node'], str(Path(__file__).resolve().with_name('render.mjs'))],
+                   input=encode(args), cwd='/', check=True, timeout=min(800, (request['deadline']-now())/1000),
+                   env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8','NODE_PATH':config['modules']},
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    files = {}
+    for name in ('video.mp4','cover.jpg','cover-4x3.jpg','subtitles.srt','timeline.json','media.json'):
+        with (folder/name).open('rb') as stream:
+            files[name] = hashlib.file_digest(stream, 'sha256').hexdigest()
+    proof = {k:plan[k] for k in ('operation','sourceSha','metadataSha','sourcesSha','rightsCleared','aiDeclared')}
+    proof['files'] = files
+    decision = invoke(config, 'review', {'verb':'review', 'deadline':request['deadline'], 'proof':proof})
+    require(decision['proofSha'] == digest(encode(proof)))
+    if decision['reviewed'] is not True:
+        return {'status':'REJECTED'}
+    return {**proof, 'reviewed':True}
+
+
+def handle(config, verb, data, inspect, invoke=driver):
+    fields = {'operation', 'sourceSha', 'publicationSha', 'mid', 'deadline'}
+    require(verb in ('render', 'submit', 'lookup'))
+    require(set(data) == fields | ({'content'} if verb == 'render' else {'materialSha'}))
+    require(all(sha(data[k]) for k in ('operation', 'sourceSha', 'publicationSha')))
+    require(data['mid'] == config['mid'] and data['publicationSha'] == config['publicationSha'])
+    require(type(data['deadline']) is int and now() < data['deadline'] <= config['until'])
+    root = private(Path(config['state']), True)
+    job = root / data['operation']
+    binding = {k: data[k] for k in fields}
+    reply = {k: data[k] for k in ('operation', 'sourceSha', 'mid')}
+    if verb == 'render':
+        require(digest(data['content'].encode()) == data['sourceSha'])
+        job.mkdir(mode=0o700)
+        store(job/'intent.json', binding)
+        proof = produce(config, {'verb':'render', 'operation':data['operation'],
+                       'sourceSha':data['sourceSha'], 'deadline':data['deadline'], 'content':data['content']}, invoke)
+        if proof.get('status') == 'REJECTED':
+            return {**reply, 'status':'REJECTED'}
+        require(proof['operation'] == data['operation'] and proof['sourceSha'] == data['sourceSha'])
+        require(proof['rightsCleared'] is True and proof['aiDeclared'] is True and proof['reviewed'] is True)
+        require(sha(proof['metadataSha']) and sha(proof['sourcesSha']))
+        store(job/'proof.json', proof)
+    else:
+        private(job, True)
+        require(json.loads((job/'intent.json').read_bytes()) == binding)
+        proof = json.loads((job/'proof.json').read_bytes())
+    material = digest(encode([binding, proof]))
+    reply['materialSha'] = material
+    if verb != 'render':
+        require(data['materialSha'] == material)
+    if verb != 'lookup':
+        # Fixed, immutable producer export (do not execute a script from the export).
+        folder = Path(config['exports']) / data['operation']
+        require(folder.is_absolute() and folder.resolve(strict=True) == folder)
+        require(inspect(folder, data['mid'], proof['files'])['status'] == 'LOCAL_MEDIA_ONLY')
+        require(type(data['deadline']) is int and now() < data['deadline'])
+    if verb == 'render':
+        return {**reply, 'status':'READY', 'preflight':True, 'rightsCleared':True, 'aiDeclared':True}
+    intent = {**binding, 'materialSha':material}
+    marker = job/'submit.json'
+    if verb == 'submit':
+        if invoke is driver:
+            require(load_config() == config)
+        store(marker, intent)
+    elif not marker.exists():
+        return {**reply, 'status':'UNKNOWN'}
+    require(json.loads(marker.read_bytes()) == intent)
+    receipt = invoke(config, 'publisher', {**intent, 'verb':verb, 'proof':proof})
+    require(all(receipt[k] == v for k, v in intent.items()))
+    if verb == 'submit':
+        store(job/'receipt.json', {key:receipt.get(key) for key in ('aid','bvid')})
+        return {**reply, 'status':'CHECK'}
+    status = receipt['status']
+    if status != 'PUBLIC':
+        return {**reply, 'status':'REJECTED' if status == 'REJECTED' else 'CHECK'}
+    require(receipt['bound'] is True and receipt['playable'] is True)
+    if (job/'receipt.json').exists():
+        original = json.loads((job/'receipt.json').read_bytes())
+        for key in ('aid', 'bvid'):
+            if original.get(key):
+                require(original[key] == receipt[key])
+    return {**reply, **{k:receipt[k] for k in ('status','bound','playable','aid','bvid','title')}}
+
+
+def load_config():
+    path = Path(sys.argv[1])
+    require(path.is_absolute() and path.resolve(strict=True) == path and path.is_file())
+    require(all(p.stat().st_uid == 0 and not p.stat().st_mode & 0o022 for p in [path, *path.parents]))
+    return json.loads(path.read_bytes())
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        try:
+            size = int(self.headers['Content-Length'])
+            require(0 < size <= 400000 and self.path in ('/v1/render','/v1/submit','/v1/lookup'))
+            data = json.loads(self.rfile.read(size))
+            config = load_config()
+            with (private(Path(config['state']), True)/'lock').open('ab') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                reply = encode(handle(config, self.path[4:], data, inspect))
+            self.send_response(200)
+        except Exception:
+            reply = b'{}'
+            self.send_response(409)
+        self.send_header('Content-Type','application/json')
+        self.send_header('Content-Length',str(len(reply)))
+        self.end_headers()
+        self.wfile.write(reply)
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    # Co-installed trusted preflight.py, never loaded from a job directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from preflight import inspect
+    require(os.environ.get('LISTEN_PID') == str(os.getpid()) and os.environ.get('LISTEN_FDS') == '1')
+    listener = socket.socket(fileno=3)
+    require(listener.family == socket.AF_UNIX)
+    while True:
+        client, _ = listener.accept()
+        with client:
+            _, uid, _ = struct.unpack('3i', client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            if uid == 0:
+                client.settimeout(10)
+                try:
+                    Handler(client, ('local',0), None)
+                except OSError:
+                    pass
