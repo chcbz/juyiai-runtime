@@ -485,6 +485,7 @@ export const EXECUTION_PAYLOAD_FILES = Object.freeze([
   "native-message.mjs",
   "native-video.mjs",
   "native-smtp.mjs",
+  "fixed-output.mjs",
   "program-executor.mjs",
   "cost-profile-report.mjs",
   "native-installation-selection.mjs",

@@ -265,10 +265,10 @@ for (const metered of [false,true]) test(`metered=${metered}: independent host I
   assert.deepEqual(phases, metered?['STARTED','TERMINAL']:['CHAT:STARTED', 'STARTED', 'CHAT:TERMINAL', 'TERMINAL'])
 })
 
-function directFixture(t) {
+function directFixture(t, operation = 'images.generate') {
   const { select, configReadback, rootDir, scope } = fixture(t, 'TASK', 'generate', false, false, 'arbitrary-name')
   const command = parseSkillCommand({ ...select.command, toolPolicyRef: NATIVE_CAPABILITY_POLICY,
-    parameters: { mode: 'capability', operation: 'images.generate', text: 'a bird' } })
+    parameters: { mode: 'capability', operation, text: 'a bird' } })
   const store = new SkillExecutionStore({ rootDirectory: resolve(rootDir, 'direct'), scope: { ...scope, apiOrigin }, command })
   const request = { command, store, entries: select.entries, inputs: [], checkActive() {}, mayStartTurn: true }
   const calls = []
@@ -307,4 +307,13 @@ test('direct order never retries an ambiguous provider call or accepts arbitrary
   await assert.rejects(runDirectCapability(request, context))
   assert.deepEqual(calls, ['lost'])
   assert.equal(request.store.loadResult(), null)
+})
+test('direct request cannot change the granted operation or start after cancellation', async t => {
+  const other = directFixture(t, 'images.edit')
+  await assert.rejects(runDirectCapability(other.request, other.context))
+  assert.deepEqual(other.calls, [])
+  const {request, context, calls} = directFixture(t)
+  await assert.rejects(runDirectCapability({...request,signal:AbortSignal.abort()}, context), {code:'SKILL_LEASE_UNCERTAIN'})
+  assert.deepEqual(calls, [])
+  assert.equal(request.store.read('native-image-start'), null)
 })
