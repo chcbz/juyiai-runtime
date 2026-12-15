@@ -6,6 +6,7 @@ import { once } from 'node:events'
 import { readFileSync, writeFileSync, mkdirSync, createReadStream } from 'node:fs'
 import { join } from 'node:path'
 
+const charactersPerMinute = 330
 const fps = 30, sampleRate = 48000, samplesPerFrame = sampleRate / fps
 const compact = s => s.replace(/\s/gu, '')
 const timestamp = s => new Date(Math.round(s*1000)).toISOString().slice(11,23).replace('.', ',')
@@ -17,7 +18,7 @@ export function plan(narration) {
     if (!n || /[\p{Decimal_Number}\p{Script=Latin}]/u.test(line)) throw Error('write out spoken numbers and names in Chinese')
     count += n
     const start = frames
-    frames = Math.round(count * 60 * fps / 240)
+    frames = Math.round(count * 60 * fps / charactersPerMinute)
     return {line, count:n, start, frames:frames-start}
   })
 }
@@ -60,7 +61,7 @@ function speech(ffmpeg, raw, frames) {
   const target = frames*samplesPerFrame*2
   let rate = raw.length / (target - 4800)
   for (let attempt=0; attempt<3; attempt++) {
-    if (!(rate >= .75 && rate <= 1.35)) throw Error('synthesize voice closer to 240 characters/min')
+    if (!(rate >= .75 && rate <= 1.35)) throw Error('synthesize voice closer to 330 characters/min')
     const audio = run(ffmpeg, ['-f','s16le','-ar','48000','-ac','1','-i','pipe:0','-af',`atempo=${rate}`,'-f','s16le','pipe:1'], raw)
     const gap = target-audio.length
     if (gap >= 0 && gap <= 14400 && audio.some(x=>x)) return Buffer.concat([audio,Buffer.alloc(gap)])

@@ -10,6 +10,7 @@ import av
 from PIL import Image
 
 
+CHARACTERS_PER_MINUTE = 330
 MATERIALS = ('media.json', 'video.mp4', 'cover.jpg', 'cover-4x3.jpg', 'timeline.json', 'subtitles.srt')
 
 
@@ -29,7 +30,7 @@ def check_timeline(scenes, subtitles, manifest):
         chars += count
         frames = scene['frames']
         if (count == 0 or scene['count'] != count or scene['start'] != total
-                or total+frames != (chars*15+1)//2):
+                or total+frames != round(chars * 60 * 30 / CHARACTERS_PER_MINUTE)):
             raise ValueError('invalid scene pacing')
         cues = scene['cues']
         if (not cues or cues[0]['at'] != 0 or ''.join(''.join(c['text'] for c in cues).split())
@@ -82,7 +83,7 @@ def inspect(folder, expected_mid, trusted_files):
             raise ValueError('missing duration')
         seconds = float(video.duration * video.time_base)
         chars = manifest.get('characters')
-        if (type(chars) is not int or chars <= 0 or abs(seconds-chars/4) > 1/60 + 1e-6
+        if (type(chars) is not int or chars <= 0 or abs(seconds - chars * 60 / CHARACTERS_PER_MINUTE) > 1/60 + 1e-6
                 or manifest.get('fps') != 30 or manifest.get('frames') != video.frames):
             raise ValueError('unexpected cadence or narration duration')
         if not (seconds > 0 and abs(seconds-manifest['seconds']) <= .04 and

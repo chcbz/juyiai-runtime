@@ -44,15 +44,15 @@ class VideoSkills(unittest.TestCase):
                 self.checker.inspect(folder, '123', hashes)
 
     def test_check_spoken_characters_not_just_manifest(self):
-        scene = dict(line='二〇二六年。', count=5, start=0, frames=38,
+        scene = dict(line='二〇二六年。', count=5, start=0, frames=27,
                      cues=[dict(at=0, text='二〇二六年。')])
-        srt = '1\n00:00:00,000 --> 00:00:01,267\n二〇二六年。\n\n'
+        srt = '1\n00:00:00,000 --> 00:00:00,900\n二〇二六年。\n\n'
         check = self.checker.check_timeline
-        manifest = dict(characters=5, frames=38)
+        manifest = dict(characters=5, frames=27)
         check([scene], srt, manifest)
         with self.assertRaisesRegex(ValueError, 'scene pacing'):
-            check([dict(scene, frames=50)], srt, dict(manifest, frames=50))
+            check([dict(scene, frames=38)], srt, dict(manifest, frames=38))
         with self.assertRaisesRegex(ValueError, 'inconsistent timeline'):
-            check([scene], srt.replace('267', '300'), manifest)
+            check([scene], srt.replace('900', '300'), manifest)
         with self.assertRaisesRegex(ValueError, 'caption does not match'):
             check([dict(scene, line='二〇二七年。')], srt, manifest)
