@@ -7,7 +7,7 @@ import { SkillInstallManager } from '../skill-install-manager.mjs'
 import { SkillRegistry } from '../skill-registry.mjs'
 import { zip, hash, binding, profile, headers, command, activate } from './fixtures/skill-management-fixture.mjs'
 
-for (const skillKey of ['document-workbench', 'browser-workbench', 'image-understanding', 'web-research', 'skill-management', 'model-maintenance', 'text-file', 'analysis']) {
+for (const skillKey of ['document-workbench', 'browser-workbench', 'image-understanding', 'web-research', 'content-research', 'skill-management', 'model-maintenance', 'text-file', 'analysis']) {
   test(`${skillKey}: same ordinary package installs independently for two agents and resolves only its authorized binding`, async t => {
     const version = skillKey === 'document-workbench' ? '1.0.5' : ['skill-management', 'model-maintenance'].includes(skillKey) ? '1.2.0' : ['text-file', 'analysis'].includes(skillKey) ? '1.1.0' : '1.0.0'
     const source = new URL(`../../skills/${skillKey}/`, import.meta.url), entries = []
