@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, closeSync, constants, copyFileSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, resolve, sep } from 'node:path'
 
-import { AppServerAdapter, measureCodexAppServerBinaryAsync, verifySpawnedAppServerExecutableTree } from './app-server-adapter.mjs'
+import { AppServerAdapter, LOCAL_APP_SERVER_ENV, measureCodexAppServerBinaryAsync, verifySpawnedAppServerExecutableTree } from './app-server-adapter.mjs'
 import { canonicalSha256 } from './chat-runtime.mjs'
 import { RestrictedProviderEgress } from './typed-inspection-network.mjs'
 
@@ -233,6 +233,7 @@ const sandboxArgs = ({ snapshot, stateRoot, stateMountPath = '/state', chatWorkd
       '--setenv', 'LD_LIBRARY_PATH', '/usr/lib:/usr/lib64:/lib:/lib64', '--setenv', 'PYTHONDONTWRITEBYTECODE', '1',
       '--dir', '/tmp/chat-files', '--setenv', 'TMPDIR', '/tmp/chat-files', '--setenv', 'SHELL', chatToolchain.shell, '--remount-ro', '/')
   }
+  for (const [key, value] of Object.entries(LOCAL_APP_SERVER_ENV)) args.push('--setenv', key, value)
   args.push('--setenv', 'HOME', `${stateMountPath}/home`, '--setenv', 'CODEX_HOME', `${stateMountPath}/codex-home`, '--setenv', 'PATH', nativeView || chatToolchain ? '/runtime/bin:/usr/bin:/bin' : '/runtime/bin')
   if (networkMode === 'provider-restricted') args.push('--setenv', 'HTTP_PROXY', proxyUrl, '--setenv', 'HTTPS_PROXY', proxyUrl, '--setenv', 'http_proxy', proxyUrl, '--setenv', 'https_proxy', proxyUrl, '--setenv', 'NO_PROXY', meteredBaseUrl ? '10.0.2.2' : '', '--setenv', 'no_proxy', meteredBaseUrl ? '10.0.2.2' : '', '--setenv', 'SSL_CERT_FILE', PROVIDER_CA_SANDBOX_PATH, '--setenv', 'NODE_EXTRA_CA_CERTS', PROVIDER_CA_SANDBOX_PATH)
   else args.push('--unsetenv', 'HTTP_PROXY', '--unsetenv', 'HTTPS_PROXY', '--unsetenv', 'ALL_PROXY', '--unsetenv', 'http_proxy', '--unsetenv', 'https_proxy', '--unsetenv', 'all_proxy')

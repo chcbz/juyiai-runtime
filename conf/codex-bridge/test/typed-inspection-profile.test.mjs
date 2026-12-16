@@ -393,6 +393,7 @@ test('production inspection mount builder exposes only the selected conversation
     assert.equal(adapter.typedInspectionEngineState, state)
     assert.equal(args.includes('/state'), false, 'do not add a second alias for indexed native history')
     const env = name => args[args.indexOf(name) + 1]
+    assert.equal(env('CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED'), '1')
     assert.equal(env('CODEX_HOME'), state.codexHome)
     assert.equal(env('HOME'), resolve(state.conversationDirectory, 'home'))
     assert.equal(args[args.indexOf('--chdir') + 1], state.chatWorkdir)

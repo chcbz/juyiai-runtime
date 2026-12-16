@@ -82,7 +82,7 @@ import {
 import { emptyManagedChatScopes, loadManagedChatScopes, applyManagedChatScope, withoutRetiredChatSwitches } from './managed-chat-scope-config.mjs'
 import { CHAT_CONTEXT_INSTRUCTIONS, canResumePreEngineInspection, buildContextEnvelope, buildChatDispatchAck, validateChatDispatch, PersistentChatInbox, ChatAckOutbox, FairLaneScheduler, buildThreadKey, chatTaskAuthorityDigest, ThreadBindingStore, prepareChatWorkdir, canonicalSha256, timing, verifyHostedWireContract, readHostedWireProvenance, hostedWireContractReadback } from './chat-runtime.mjs'
 import {
-  AppServerAdapter, cleanupCodexAppServerSnapshots,
+  AppServerAdapter, LOCAL_APP_SERVER_ENV, cleanupCodexAppServerSnapshots,
   measureCodexAppServerBinary, measureCodexAppServerBinaryAsync
 } from './app-server-adapter.mjs'
 import { buildActionOutcomeContract, resolveActionChatRequest, validateActionOutcome } from './juyiting-action-outcome.mjs'
@@ -5970,7 +5970,7 @@ const createProfileState = (profile, profileConfig = config, { deferNativeStartu
       const schemaMeasurement = await measureCodexAppServerBinaryAsync(profile, profile.runtimeIdentity ? { environment: buildRuntimeExecutionEnvironment(profile) } : {})
       if (!isCurrent()) return null
       const adapter = await AppServerAdapter.spawnAsync(profile, { cwd: chatWorkdir, schemaMeasurement, shouldSpawn: () => !shuttingDown && isCurrent(),
-        ...(profile.runtimeIdentity ? { spawnFn: (binary, args, options) => spawn(binary, args, { ...options, env: { ...buildRuntimeExecutionEnvironment(profile), NO_PROXY: '*', no_proxy: '*' } }) } : {}) })
+        ...(profile.runtimeIdentity ? { spawnFn: (binary, args, options) => spawn(binary, args, { ...options, env: { ...buildRuntimeExecutionEnvironment(profile), ...LOCAL_APP_SERVER_ENV, NO_PROXY: '*', no_proxy: '*' } }) } : {}) })
       if (starting) state.appServerStartingAdapter = adapter
       try { await adapter.verifySpawnedExecutable(); await adapter.initialize(profile.runtimeIdentity ? {fileAuth: runtimeFileAuthProvider(profile)} : {}) } catch (error) { if (state.appServerStartingAdapter === adapter) state.appServerStartingAdapter = null; await adapter.shutdown({ timeoutMs: 1000 }); throw error }
       adapter.readback.hostedWireContract = hostedWireContract
@@ -6066,7 +6066,7 @@ const createProfileState = (profile, profileConfig = config, { deferNativeStartu
           toolAdapter = await AppServerAdapter.spawnAsync(profile, { cwd: chatWorkdir, schemaMeasurement: base?.readback.schema,
             conversationTools: conversationToolSession.binding, shouldSpawn: current,
             ...(profile.runtimeIdentity ? { spawnFn: (binary, args, options) => spawn(binary, args, { ...options,
-              env: { ...buildRuntimeExecutionEnvironment(profile), NO_PROXY: '*', no_proxy: '*' } }) } : {}) })
+              env: { ...buildRuntimeExecutionEnvironment(profile), ...LOCAL_APP_SERVER_ENV, NO_PROXY: '*', no_proxy: '*' } }) } : {}) })
           state.conversationToolAdapters.add(toolAdapter)
           await toolAdapter.verifySpawnedExecutable(); await toolAdapter.initialize(profile.runtimeIdentity ? {fileAuth: runtimeFileAuthProvider(profile)} : {})
           toolAdapter.readback.hostedWireContract = hostedWireContract

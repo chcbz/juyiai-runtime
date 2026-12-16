@@ -811,7 +811,10 @@ test('spawn probe binds the running native inode and ignores later snapshot path
     }
     const nativeProfile = { codexBin: source, codexHome: root }
     const measured = measureCodexAppServerBinary(nativeProfile, { expected, cache: new Map(), temporaryRoot: temp, spawnSyncFn: fakeMeasure })
-    const adapter = AppServerAdapter.spawn(nativeProfile, { cwd: root, schemaMeasurement: measured, spawnFn: (file, _args, options) => spawn(file, [], options) })
+    const adapter = AppServerAdapter.spawn(nativeProfile, { cwd: root, schemaMeasurement: measured, spawnFn: (file, _args, options) => {
+      assert.equal(options.env.CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED, '1')
+      return spawn(file, [], options)
+    } })
     const first = await adapter.verifySpawnedExecutable(); assert.equal(first.sha256, measured.snapshotIdentity.sha256)
     const replacement = resolve(root, 'replacement-sleep'); copyFileSync('/bin/sleep', replacement); chmodSync(replacement, 0o500); renameSync(replacement, measured.snapshotPath)
     const second = await verifySpawnedAppServerExecutable(adapter.child, measured); assert.equal(second.ino, measured.snapshotIdentity.ino)

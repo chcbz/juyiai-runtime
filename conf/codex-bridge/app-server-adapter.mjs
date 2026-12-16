@@ -12,6 +12,9 @@ import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, open
 import { tmpdir } from 'node:os'
 import { dirname, resolve } from 'node:path'
 
+// Runtime owns the local stdio session. API-key engines cannot serve a
+// ChatGPT remote-control session and would poll auth indefinitely.
+export const LOCAL_APP_SERVER_ENV = Object.freeze({ CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: '1' })
 const id = value => typeof value === 'string' && value.length > 0
 const deniedMethods = /(?:command|file|permission|network|mcp|dynamic.?tool|tool)/i
 const terminalMethods = new Set(['turn/failed', 'turn/cancelled', 'turn/interrupted'])
@@ -445,7 +448,7 @@ export class AppServerAdapter extends EventEmitter {
   static #spawnVerified(profile, { spawnFn = spawn, cwd, requestTimeoutMs = 15000, schemaMeasurement, spawnedExecutableVerifier = verifySpawnedAppServerExecutable, nativeExecution = null, conversationTools = null }) {
     const child = spawnFn(schemaMeasurement.snapshotPath, ['app-server'], {
       cwd, shell: false, stdio: ['pipe', 'pipe', 'pipe'],
-      env: { PATH: process.env.PATH || '', HOME: process.env.HOME || '', CODEX_HOME: profile.codexHome, NO_PROXY: '*', no_proxy: '*' }
+      env: { PATH: process.env.PATH || '', HOME: process.env.HOME || '', CODEX_HOME: profile.codexHome, ...LOCAL_APP_SERVER_ENV, NO_PROXY: '*', no_proxy: '*' }
     })
     return new AppServerAdapter({ child, requestTimeoutMs, schemaMeasurement, spawnedExecutableVerifier, nativeExecution, conversationTools })
   }
