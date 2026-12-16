@@ -1,7 +1,7 @@
 import { beginProviderUsage } from '../../skills/native-image/scripts/provider-usage.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { SkillConversationLane, parseSkillInputSnapshot, validateCommittedSkillResult, skillCommandFromWire } from '../skill-conversation.mjs'
@@ -22,7 +22,7 @@ const headers = () => ({ Authorization: `AgentRuntime rts1_${'0'.repeat(64)}`, '
 const response = (url, value, status = 200, headers = {}) => {
   const reply = new Response(JSON.stringify({ protocolVersion: 1, requestId: 'skill-test', code: 'E0', msg: 'ok', data: value }), { status, headers: { 'content-type': 'application/json', 'x-request-id': 'skill-test', ...headers } }); Object.defineProperty(reply, 'url', { value: url.href }); return reply
 }
-const fixture = (t, displayName) => {
+const fixture = (t, displayName, inspectStore) => {
   const root = mkdtempSync(resolve(tmpdir(), 'skill-lane-')); t.after(() => rmSync(root, { recursive: true, force: true }))
   const c = command(), calls = [], uploadedNames = [], effects = new Map(); let modelCalls = 0, serverManifest = null, loseCommit = false, loseStage = false, inboxEmpty = false, corruptDigest = false
   const descriptor = { manifest: { runner: 'native-model', parametersSchema: { $schema: 'https://json-schema.org/draft/2020-12/schema', type: 'object', additionalProperties: false }, inputs: { minItems: 0, maxItems: 32, acceptedMimeTypes: ['text/plain'] }, outputs: c.outputs } }
@@ -34,7 +34,7 @@ const fixture = (t, displayName) => {
     modelCalls++
     const artifacts = []
     if (c.outputs.artifactsRequired) {
-      const bytes = Buffer.from('真实正文'); store.writeBlob('output_1', bytes)
+      const bytes = Buffer.from('真实正文'); store.writeBlob('output_1', bytes); inspectStore?.(store, bytes)
       artifacts.push({ ...(displayName ? { displayName } : {}), outputId: 'output_1', contentMimeType: 'text/plain', sha256: skillHash(bytes), byteLength: String(bytes.length) })
     }
     return store.persistNativeResult({ data: { summary: '由模型实际返回' }, artifacts, inputReceipts: [], effectDependencies: [] })
@@ -1106,3 +1106,32 @@ for (const invalid of [false,true]) test(`cancelled resume closes only an inert 
   if(!invalid){assert.equal(store.read('cancellation-receipt').state,'CANCELLED');await restarted.poll({discover:false})}
   assert.equal(f.modelCalls(),0);assert.equal(count,1)
 })
+
+for (const scenario of ['commit', 'lost-response', 'bad-digest', 'adapter-error', 'changed-copy', 'changed-output']) {
+  test(`release only unchanged selected tool copies after confirmed commit and adapter release: ${scenario}`, async t => {
+    let copy, other, output
+    const f = fixture(t, null, (store, bytes) => {
+      store.exposeToolFile('output_1', bytes)
+      store.writeBlob('output_2', bytes); store.exposeToolFile('output_2', bytes)
+      copy = resolve(store.directory, 'inputs/.tool-results/output_1')
+      other = resolve(store.directory, 'inputs/.tool-results/output_2')
+      output = resolve(store.directory, 'outputs/output_1')
+    })
+    f.c.outputs.artifactsRequired = true
+    let releases = 0
+    f.options.onCommitted = () => {
+      releases++
+      assert.ok(existsSync(copy))
+      if (scenario === 'adapter-error') throw Error('still active')
+      if (scenario === 'changed-copy') writeFileSync(copy, Buffer.alloc(12))
+      if (scenario === 'changed-output') writeFileSync(output, Buffer.alloc(12))
+    }
+    if (scenario === 'lost-response') f.loseCommit()
+    if (scenario === 'bad-digest') f.corruptDigest()
+    const report = await new SkillConversationLane(f.options).poll()
+    assert.equal(releases, scenario === 'bad-digest' ? 0 : 1)
+    assert.equal(report.processed, releases)
+    assert.equal(existsSync(copy), !['commit', 'lost-response'].includes(scenario))
+    assert.ok(existsSync(output) && existsSync(other))
+  })
+}

@@ -70,7 +70,14 @@ export function validateSkillInputReceipts(receipts, inputRefs, frozenInputs = n
   }
 }
 
+const unchangedPrivateFile = (path, before) => {
+  const now = lstatSync(path, { bigint: true })
+  return now.isFile() && now.nlink === 1n && now.uid === BigInt(process.geteuid()) && !(now.mode & 0o077n)
+    && ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].every(key => now[key] === before[key])
+}
+
 export class SkillExecutionStore {
+  #toolCopies = new Map()
   constructor({ rootDirectory, scope, command }) {
     if (!isAbsolute(rootDirectory || '') || !scope || !skillId(command?.executionId) || command.executionProtocolVersion !== 6) fail('SKILL_STORE_CONFIG_INVALID')
     this.scopeDigest = skillDigest(scope); this.commandDigest = skillDigest(command)
@@ -141,7 +148,29 @@ export class SkillExecutionStore {
     mkdirSync(directory, { recursive: true, mode: 0o700 }); privateDirectory(directory)
     const path = resolve(directory, name)
     writePrivate(path, bytes); syncDirectory(directory); syncDirectory(inputs)
+    // Only remember this live execution's copies. Never infer ownership from
+    // a directory scan after a restart. persistNativeResult verifies the blob
+    // after this point and before the API can acknowledge its digest.
+    const output = resolve(this.directory, 'outputs', name)
+    if (existsSync(output)) this.#toolCopies.set(name, { sha256: skillHash(bytes), copy: lstatSync(path, { bigint: true }), blob: lstatSync(output, { bigint: true }) })
     return `/inputs/.tool-results/${name}`
+  }
+  releaseCommittedToolCopies(manifest) {
+    if (!this.#toolCopies.size || manifest?.executionId !== this.command.executionId || manifest.snapshotDigest !== this.command.snapshotDigest) return
+    const receipt = this.read('receipt')
+    if (receipt?.state !== 'RESULT_COMMITTED' || !['ARCHIVING', 'COMPLETE'].includes(receipt.phase)
+        || receipt.executionId !== manifest.executionId || receipt.snapshotDigest !== manifest.snapshotDigest
+        || !receipt.manifestId || !skillSha(receipt.resultDigest) || receipt.localResultDigest !== skillDigest(manifest)) return
+    const inputs = resolve(this.directory, 'inputs'), copies = resolve(inputs, '.tool-results'), outputs = resolve(this.directory, 'outputs')
+    for (const dir of [inputs, copies, outputs]) privateDirectory(dir)
+    for (const artifact of manifest.result.artifacts) {
+      const name = artifact.outputId, saved = this.#toolCopies.get(name)
+      if (!saved || saved.sha256 !== artifact.sha256 || String(saved.copy.size) !== String(artifact.byteLength) || saved.copy.size !== saved.blob.size) continue
+      const path = resolve(copies, name)
+      if (!unchangedPrivateFile(resolve(outputs, name), saved.blob) || !unchangedPrivateFile(path, saved.copy)) continue
+      unlinkSync(path)
+      this.#toolCopies.delete(name)
+    }
   }
   verifyToolFile(name, expected) {
     if (!skillId(name) || expected?.outputId !== name) fail('SKILL_STORE_KEY_INVALID')

@@ -528,7 +528,10 @@ export class SkillConversationLane extends SkillUsageDelivery {
         store.write('receipt', { schemaVersion: 1, executionId: command.executionId, snapshotDigest: command.snapshotDigest,
           localResultDigest: skillDigest(manifest), manifestId: receipt.manifestId, resultDigest: receipt.resultDigest,
           state: receipt.state, phase: receipt.phase })
-        try { await this.onCommitted(command, receipt) } catch { store.write('cleanup-pending', { schemaVersion: 1, code: 'SKILL_CLEANUP_PENDING' }) }
+        try {
+          await this.onCommitted(command, receipt)
+          store.releaseCommittedToolCopies(manifest)
+        } catch { store.write('cleanup-pending', { schemaVersion: 1, code: 'SKILL_CLEANUP_PENDING' }) }
         // Leave checkpoint retention explicit. A receipt never clears another execution's tree.
       }
     }
