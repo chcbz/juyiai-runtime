@@ -47,7 +47,7 @@ export function reconcile(job,plan,click,rows){
 // The file input exists before the uploader binds its change handler. Only retry
 // an idle picker, never an upload in progress, a draft save or final submission.
 export async function selectVideo(page,path,guard){
-  const button=page.getByText('上传视频',{exact:true}).filter({visible:true})
+  const button=page.locator('.bcc-upload-wrapper .upload-area:visible')
   const title=titleField(page)
   for(let attempt=0;attempt<3;attempt++){
     await page.waitForLoadState('load',{timeout:30000})
@@ -65,6 +65,14 @@ export async function selectVideo(page,path,guard){
       await page.reload({waitUntil:'domcontentloaded'})
     }
   }
+}
+export function boundToken(intent,saved,matches,draft,plan){
+  need(Object.keys(intent).every(k=>saved[k]===intent[k]))
+  need(numeric(saved.id) && matches.length===1 && String(matches[0].id)===saved.id)
+  const token=draft.videos[0].filename
+  need(hash(token)===saved.tokenSha)
+  verifyDraft(plan,draft,token)
+  return token
 }
 async function populate(page,folder,plan,guard){
   await selectVideo(page,join(folder,'video.mp4'),guard)
@@ -89,7 +97,7 @@ async function populate(page,folder,plan,guard){
   const modal=page.locator('.cover-editor:visible')
   for(const [ratio,file] of [[/(?:个人空间|播放器)封面.*16:9/,'cover.jpg'],[/首页推荐封面.*4:3/,'cover-4x3.jpg']]){
     await modal.getByText(ratio).click()
-    const sync=modal.locator('.sync-checkbox:visible').filter({hasText:'双比例同步改动'})
+    const sync=modal.locator('.sync-checkbox-wrapper:visible').filter({hasText:'双比例同步改动'}).locator('.sync-checkbox')
     const box=sync.locator('input[type=checkbox]')
     if(await box.isChecked())await sync.click()
     need(!await box.isChecked())
@@ -196,24 +204,33 @@ export async function publish(job,config,browser,viewer=browser){
     if(!await verifyPlayback(viewer,work,job.mid))return pending
     check();return {...intent,...work,status:'PUBLIC',bound:true,playable:true}
   }
-  need(!fs.existsSync(file) && !(await drafts()).length && !(await archives()).some(a=>conflicts(a,plan)))
+  need(!fs.existsSync(file) && !(await archives()).some(a=>conflicts(a,plan)))
   for(const [name,sha] of Object.entries(proof.files))need(hash(fs.readFileSync(join(folder,name)))===sha)
   const page=await ctx.newPage(),upload=origin+'/platform/upload/video/frame'
-  await page.goto(upload,{waitUntil:'domcontentloaded'})
-  need(new URL(page.url()).origin===origin);check()
-  await populate(page,folder,plan,()=>{need(page.url().split('?')[0]===upload);check()});await verifyEditor(page,plan);await owner()
-  const [response]=await Promise.all([page.waitForResponse(r=>r.url().split('?')[0]===origin+'/x/vupre/web/draft/add' && r.request().method()==='POST'),
-    page.getByText('存草稿',{exact:true}).click()])
-  need((await response.json()).code===0)
-  const token=response.request().postDataJSON().videos[0].filename
-  const matches=await drafts();need(matches.length===1 && numeric(String(matches[0].id)))
-  const id=String(matches[0].id),view=()=>get(origin+'/x/vupre/web/draft/view?id='+id)
-  verifyDraft(plan,await view(),token)
+  const draftFile=join(state,'draft.json')
+  if(!fs.existsSync(draftFile)){
+    need(!(await drafts()).length)
+    await page.goto(upload,{waitUntil:'domcontentloaded'})
+    const guard=()=>{need(page.url().split('?')[0]===upload);check()}
+    guard()
+    await populate(page,folder,plan,guard)
+    await verifyEditor(page,plan);await owner()
+    const [response]=await Promise.all([page.waitForResponse(r=>r.url().split('?')[0]===origin+'/x/vupre/web/draft/add' && r.request().method()==='POST'),
+      page.getByText('存草稿',{exact:true}).click()])
+    need((await response.json()).code===0)
+    const token=response.request().postDataJSON().videos[0].filename
+    const matches=await drafts();need(matches.length===1 && numeric(String(matches[0].id)))
+    record(draftFile,{...intent,id:String(matches[0].id),tokenSha:hash(token)})
+  }
+  const saved=read(draftFile),id=saved.id
+  need(numeric(id))
+  const view=()=>get(origin+'/x/vupre/web/draft/view?id='+id)
+  const token=boundToken(intent,saved,await drafts(),await view(),plan)
   await page.goto(upload+'?type=draft&draftId='+id,{waitUntil:'domcontentloaded'})
   await verifyEditor(page,plan);verifyDraft(plan,await view(),token)
   need(new URL(page.url()).origin===origin && new URL(page.url()).searchParams.get('draftId')===id)
   need(!(await archives()).some(a=>conflicts(a,plan)));await owner()
-  record(file,{...intent,at:Date.now(),id,tokenSha:hash(token)})
+  check();record(file,{...intent,at:Date.now(),id,tokenSha:hash(token)})
   check();await page.getByText('立即投稿',{exact:true}).click({timeout:5000})
   await page.waitForTimeout(6000) // Never click again, including on dialogs.
   return pending

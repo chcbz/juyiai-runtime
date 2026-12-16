@@ -79,9 +79,20 @@ test('only an idle picker may retry; do not select again after upload starts',as
   let selected=0,active=false
   const button={filter:()=>button,waitFor:async()=>{},click:async()=>{},isVisible:async()=>!active,first:()=>({isVisible:async()=>false})}
   const title={waitFor:async()=>{if(selected===1)throw Object.assign(Error('idle'),{name:'TimeoutError'})},count:async()=>0}
-  const page={getByText:()=>button,getByPlaceholder:()=>title,waitForTimeout:async()=>{},waitForLoadState:async()=>{},reload:async()=>{},
+  const page={locator:()=>button,getByText:()=>button,getByPlaceholder:()=>title,waitForTimeout:async()=>{},waitForLoadState:async()=>{},reload:async()=>{},
     waitForEvent:async()=>({element:()=>({getAttribute:async()=>'.mp4'}),setFiles:async()=>selected++})}
   await selectVideo(page,'file',()=>{});assert.equal(selected,2)
   selected=0;active=true;await assert.rejects(selectVideo(page,'file',()=>{}));assert.equal(selected,1)
   await assert.rejects(selectVideo(page,'file',()=>{throw Error('expired')}));assert.equal(selected,1)
+})
+test('resume only the same saved draft, media and intent',async()=>{
+  const {boundToken}=await import('../tools/video-result/publisher.mjs')
+  const {createHash}=await import('node:crypto')
+  const intent={operation:'xyz',mid:'123',materialSha:'sha',deadline:1234}
+  const saved={...intent,id:'12',tokenSha:createHash('sha256').update('token').digest('hex')}
+  const run=(patch={},matches=[{id:12}],d=draft)=>boundToken(intent,{...saved,...patch},matches,d,plan)
+  assert.equal(run(),'token')
+  for(const patch of [{mid:'456'},{operation:'abc'},{materialSha:'other'},{deadline:4321},{id:'13'},{tokenSha:'other'}])assert.throws(()=>run(patch))
+  assert.throws(()=>run({},[]));assert.throws(()=>run({},[{id:12},{id:12}]))
+  assert.throws(()=>run({},[{id:12}],{...draft,no_reprint:0}))
 })
