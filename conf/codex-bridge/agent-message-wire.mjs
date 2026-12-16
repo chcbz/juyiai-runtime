@@ -48,18 +48,24 @@ export function toAgentWire(privateMessage, session = null) {
 export function fromAgentWire(text) {
   const message = decodeMessage(text)
   if (isManagementMessage(message)) return parseManagementMessage(text)
-  if (!object(message.data)) invalid()
-  const data = { ...message.data }; if (retiredManagement(data)) invalid()
-  if (message.messageType === 'runtime.task.configuration.probe' && (message.correlationId !== undefined || ['requestId','correlationId','code','msg'].some(k=>Object.hasOwn(data,k)))) invalid()
-  if (['messageType', 'messageId', 'protocolVersion', 'type', 'channel', 'installationId'].some(key => Object.hasOwn(data, key))) invalid()
-  for (const key of revisions) if (Object.hasOwn(data, key) && !decimal(data[key])) invalid()
+  // Only closed categories may cross the log boundary, never wire values.
+  const reject = reason => {
+    const kind = Object.hasOwn(controlTypes, message.messageType) ? controlTypes[message.messageType]
+      : message.messageType === 'protocol.error' ? 'protocol_error' : 'other'
+    throw Object.assign(new Error('AGENT_MESSAGE_INVALID'), { code: 'AGENT_MESSAGE_INVALID', reason, kind })
+  }
+  if (!object(message.data)) reject('DATA_SHAPE')
+  const data = { ...message.data }; if (retiredManagement(data)) reject('RETIRED_MANAGEMENT')
+  if (message.messageType === 'runtime.task.configuration.probe' && (message.correlationId !== undefined || ['requestId','correlationId','code','msg'].some(k=>Object.hasOwn(data,k)))) reject('PROBE_FIELDS')
+  if (['messageType', 'messageId', 'protocolVersion', 'type', 'channel', 'installationId'].some(key => Object.hasOwn(data, key))) reject('RESERVED_FIELD')
+  for (const key of revisions) if (Object.hasOwn(data, key) && !decimal(data[key])) reject('REVISION')
   rename(data, 'runtimeInstallationId', 'installationId')
   if (object(data.runtimeAuth)) {
     data.runtimeAuth = { ...data.runtimeAuth }
     rename(data.runtimeAuth, 'runtimeInstallationId', 'installationId')
   }
   for (const key of ['issuedAt', 'sentAt', 'occurredAt', 'expiresAt']) {
-    if (Object.hasOwn(data, key) && (!Number.isSafeInteger(data[key]) || data[key] < 0)) invalid()
+    if (Object.hasOwn(data, key) && (!Number.isSafeInteger(data[key]) || data[key] < 0)) reject('TIME')
   }
   // The private durable-chat schema retains exact decimal times in its private validation/hash input.
   if (data.deliverySemantics === 'AT_LEAST_ONCE_DURABLE_DEDUPE_REQUIRED') {
@@ -68,7 +74,7 @@ export function fromAgentWire(text) {
     }
   }
   // Retired commands have no decoder/executor; never adapt them into another lane.
-  if (message.messageType === 'command.dispatch' && data.commandType === 'WORKSPACE_FILE_EXECUTE') invalid()
+  if (message.messageType === 'command.dispatch' && data.commandType === 'WORKSPACE_FILE_EXECUTE') reject('RETIRED_COMMAND')
   data.messageId = message.messageId
   if (message.correlationId !== undefined) {
     data.correlationId = message.correlationId
@@ -80,12 +86,12 @@ export function fromAgentWire(text) {
   } else data.messageType = message.messageType
   // Restore the private durable inbox shape only after validating the public persistence receipt.
   if (message.messageType === 'chat.message.receipt') {
-    if (message.code !== 'E0' || !message.correlationId || !decimal(data.persistedMessageId) || data.persistedMessageId === '0') invalid()
+    if (message.code !== 'E0' || !message.correlationId || !decimal(data.persistedMessageId) || data.persistedMessageId === '0') reject('CHAT_RECEIPT')
     data.messageId = data.persistedMessageId; delete data.persistedMessageId
     data.channel = 'agent'
   }
   // Registration observes only validated transport correlation, never a supplied data.messageId.
-  if (message.messageType === 'agent.registered' && (message.code !== 'E0' || !message.correlationId)) invalid()
+  if (message.messageType === 'agent.registered' && (message.code !== 'E0' || !message.correlationId)) reject('REGISTRATION')
   if (message.messageType === 'protocol.error') {
     data.type = 'protocol_error'; if (message.correlationId) data.messageId = message.correlationId
   }

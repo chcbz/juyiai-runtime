@@ -1391,6 +1391,18 @@ test('position reconciliation waits for native registration and never invokes re
 });
 
 
+test('invalid agent frames expose only bounded reason and kind, not untrusted wire text', () => {
+  const raw = Buffer.from(JSON.stringify({ protocolVersion: 1, requestId: 'test-id', messageId: 'test-id',
+    messageType: 'secret.unknown', data: { sequence: 1 } }));
+  assert.throws(() => fromAgentWire(raw.toString()), error => {
+    const facts = rejectedWireFacts(raw, error, 'fixture');
+    assert.equal(facts.reason, 'REVISION'); assert.equal(facts.kind, 'other');
+    assert.equal(JSON.stringify(facts).includes('secret'), false);
+    assert.equal(rejectedWireFacts(raw, { ...error, kind: 'secret' }, 'fixture').kind, undefined);
+    return true;
+  });
+});
+
 test('wire rejection facts correlate exact bytes and subject without logging payload or arbitrary errors', () => {
   const raw = Buffer.from('{"token":"synthetic-secret-never-log"}');
   const known = rejectedWireFacts(raw, { code: 'SKILL_RESULT_CONFLICT', message: raw.toString() }, 'subject-test');

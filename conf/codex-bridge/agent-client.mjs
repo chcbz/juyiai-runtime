@@ -5462,7 +5462,10 @@ export async function serviceRuntimeRecovery(state, profile, apiOrigin, sendRepo
 export const startNativeConversationPoller = (profile, state) => {
   stopNativeConversationPoller(state)
   if ((!state?.conversationNativeLane && !state?.chatUsageDelivery) || !/^AgentRuntime rts1_[0-9a-f]{64}$/.test(state.workspaceFileRuntimeAuthHeader || '')) return
-  state.conversationNativeLane?.resetPendingDiscovery?.()
+  // The lane belongs to one authenticated subject, not to a socket. Its first
+  // scan indexes unresolved IDs and process() tracks each new local writer.
+  // A reconnect still fetches the inbox and rechecks pending files with fresh
+  // headers. New lanes and stopped-writer flushes perform full discovery.
   const lane = state.conversationNativeLane
   const loop = new NativeConversationWakeup({
     eventDriven: state.nativeWorkNotifications === 1,

@@ -4614,7 +4614,7 @@ test('action CHAT prepared final is recovered by the existing scheduler after re
   } finally { runtime.processor.stop() }
 })
 
-test('native poller resets local discovery on every authenticated start and reconnect', async () => {
+test('same-lane reconnect polls the authenticated inbox without invalidating local discovery', async () => {
   const ws = await loadWebSocketClient(), events = []
   const state = { ws: { readyState: ws.OPEN }, processor: { paused: false },
     workspaceFileRuntimeAuthHeader: `AgentRuntime rts1_${'0'.repeat(64)}`,
@@ -4627,10 +4627,10 @@ test('native poller resets local discovery on every authenticated start and reco
       startNativeConversationPoller({ profileId: 'fixture' }, state)
       await state.conversationNativePollPromise; await Promise.resolve()
     }
-    assert.deepEqual(events, ['reset', 'poll', 'reset', 'poll'])
+    assert.deepEqual(events, ['poll', 'poll'])
     state.workspaceFileRuntimeAuthHeader = null
     startNativeConversationPoller({ profileId: 'fixture' }, state)
-    assert.equal(events.length, 4)
+    assert.equal(events.length, 2)
     assert.equal(state.conversationNativePollTimer, null)
   } finally { stopNativeConversationPoller(state) }
 })

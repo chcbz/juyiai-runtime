@@ -12,8 +12,14 @@ const adapterError = code => Object.assign(new Error(code), { code });
 const WIRE_REJECTION_CODES = new Set(['AGENT_MESSAGE_INVALID', 'SKILL_INSTALL_COMMAND_INVALID',
   'SKILL_RESULT_CONFLICT', 'SKILL_DOWNLOAD_FORBIDDEN', 'PROTOCOL_INVALID_MESSAGE',
   'PROTOCOL_VERSION_UNSUPPORTED', 'PROTOCOL_INVALID_JSON']);
+const REJECTION_REASONS = new Set(['DATA_SHAPE','RETIRED_MANAGEMENT','PROBE_FIELDS','RESERVED_FIELD','REVISION',
+  'TIME','RETIRED_COMMAND','CHAT_RECEIPT','REGISTRATION']);
+const REJECTION_KINDS = new Set(['connected','ping','pong','agent_registered','agent_capability_index','agent_status',
+  'agent_status_updated','agent_message_saved','chat_dispatch_acknowledged','task_reported','started','delta','done','stopped','protocol_error','other']);
 export function rejectedWireFacts(bytes, error, subjectKey) {
   return { code: 'INVALID_JSON', decoderCode: WIRE_REJECTION_CODES.has(error?.code) ? error.code : 'WIRE_DECODE_FAILED',
+    ...(error?.code === 'AGENT_MESSAGE_INVALID' && REJECTION_REASONS.has(error.reason) && REJECTION_KINDS.has(error.kind)
+      ? { reason: error.reason, kind: error.kind } : {}),
     subjectKey, byteLength: Buffer.byteLength(bytes), wireSha256: createHash('sha256').update(bytes).digest('hex') };
 }
 

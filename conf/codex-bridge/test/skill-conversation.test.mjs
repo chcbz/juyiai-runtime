@@ -523,6 +523,9 @@ test('discovery retains only unresolved IDs and rescans history only on reset', 
     assert.deepEqual(f.lane.pendingCommands(), [])
     assert.deepEqual(f.lane.pendingCommandErrors, [])
   }
+  const cold = new SkillConversationLane(f.options)
+  assert.deepEqual(cold.pendingCommands(), [])
+  assert.equal(cold.pendingCommandErrors[0].executionId, historical.executionId)
   f.lane.resetPendingDiscovery()
   assert.deepEqual(f.lane.pendingCommands(), [])
   assert.equal(f.lane.pendingCommandErrors[0].error.code, 'SKILL_COMMAND_INVALID')
