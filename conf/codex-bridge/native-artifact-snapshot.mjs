@@ -8,7 +8,7 @@ import { resolve } from 'node:path'
 
 const fail = code => { throw Object.assign(new Error(code), { code }) }
 
-export function snapshotNativeArtifact({ draftsDirectory, snapshotDirectory, path }) {
+export function snapshotNativeArtifact({ draftsDirectory, snapshotDirectory, path, onSource }) {
   if (typeof path !== 'string' || !path.startsWith('/outputs/')) fail('NATIVE_ARTIFACT_PATH_INVALID')
   const parts = path.slice('/outputs/'.length).split('/')
   if (parts.some(part => !part || part === '.' || part === '..' || part.includes('\0'))) fail('NATIVE_ARTIFACT_PATH_INVALID')
@@ -35,6 +35,8 @@ export function snapshotNativeArtifact({ draftsDirectory, snapshotDirectory, pat
     const after = fstatSync(source, { bigint: true })
     if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.size !== length || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) fail('NATIVE_ARTIFACT_SOURCE_CHANGED')
     fsyncSync(target)
+    // Host-only identity from the exact fd hashed above; never persist sandbox paths.
+    if (parts.length === 1 && !parts[0].startsWith('.')) onSource?.({ name: parts[0], copy: after, parent: fstatSync(parent, { bigint: true }) })
     return { path: destination, byteLength: String(length), sha256: digest.digest('hex') }
   } catch (error) {
     if (target !== undefined && destination) { try { unlinkSync(destination) } catch {} }

@@ -70,9 +70,9 @@ export function validateSkillInputReceipts(receipts, inputRefs, frozenInputs = n
   }
 }
 
-const unchangedPrivateFile = (path, before) => {
+const unchangedPrivateFile = (path, before, draft = false) => {
   const now = lstatSync(path, { bigint: true })
-  return now.isFile() && now.nlink === 1n && now.uid === BigInt(process.geteuid()) && !(now.mode & 0o077n)
+  return now.isFile() && now.nlink === 1n && now.uid === BigInt(process.geteuid()) && !(now.mode & (draft ? 0o022n : 0o077n))
     && ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].every(key => now[key] === before[key])
 }
 
@@ -155,6 +155,26 @@ export class SkillExecutionStore {
     if (existsSync(output)) this.#toolCopies.set(name, { sha256: skillHash(bytes), copy: lstatSync(path, { bigint: true }), blob: lstatSync(output, { bigint: true }) })
     return `/inputs/.tool-results/${name}`
   }
+  trackPublishedDraft(artifact, source) {
+    // Recovery has no live source identity. A missed cleanup must never fail publication.
+    if (!/^output_[a-f0-9]{64}$/.test(artifact.outputId) || !source.name || source.name.startsWith('.') || source.name.includes('/')) return
+    try {
+      const blob = lstatSync(resolve(this.directory, 'outputs', artifact.outputId), { bigint: true })
+      this.#toolCopies.set(artifact.outputId, { ...source, sha256: artifact.sha256, blob })
+    } catch { /* retain draft */ }
+  }
+  #releaseDraft(saved) {
+    const drafts = resolve(this.directory, 'drafts'); privateDirectory(drafts)
+    const fd = openSync(drafts, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+    try {
+      const parent = fstatSync(fd, { bigint: true })
+      if (parent.dev !== saved.parent.dev || parent.ino !== saved.parent.ino || parent.dev !== saved.copy.dev) return
+      const root = `/proc/self/fd/${fd}`, path = `${root}/${saved.name}`
+      if (lstatSync(`${root}/.keep`, { throwIfNoEntry: false })) return
+      if (unchangedPrivateFile(path, saved.copy, true)) unlinkSync(path)
+    } catch (error) { if (error.code !== 'ENOENT') throw error }
+    finally { closeSync(fd) }
+  }
   releaseCommittedToolCopies(manifest) {
     if (!this.#toolCopies.size || manifest?.executionId !== this.command.executionId || manifest.snapshotDigest !== this.command.snapshotDigest) return
     const receipt = this.read('receipt')
@@ -162,13 +182,18 @@ export class SkillExecutionStore {
         || receipt.executionId !== manifest.executionId || receipt.snapshotDigest !== manifest.snapshotDigest
         || !receipt.manifestId || !skillSha(receipt.resultDigest) || receipt.localResultDigest !== skillDigest(manifest)) return
     const inputs = resolve(this.directory, 'inputs'), copies = resolve(inputs, '.tool-results'), outputs = resolve(this.directory, 'outputs')
-    for (const dir of [inputs, copies, outputs]) privateDirectory(dir)
+    privateDirectory(outputs)
     for (const artifact of manifest.result.artifacts) {
       const name = artifact.outputId, saved = this.#toolCopies.get(name)
       if (!saved || saved.sha256 !== artifact.sha256 || String(saved.copy.size) !== String(artifact.byteLength) || saved.copy.size !== saved.blob.size) continue
-      const path = resolve(copies, name)
-      if (!unchangedPrivateFile(resolve(outputs, name), saved.blob) || !unchangedPrivateFile(path, saved.copy)) continue
-      unlinkSync(path)
+      if (!unchangedPrivateFile(resolve(outputs, name), saved.blob)) continue
+      if (saved.parent) this.#releaseDraft(saved)
+      else {
+        privateDirectory(inputs); privateDirectory(copies)
+        const path = resolve(copies, name)
+        if (!unchangedPrivateFile(path, saved.copy)) continue
+        unlinkSync(path)
+      }
       this.#toolCopies.delete(name)
     }
   }

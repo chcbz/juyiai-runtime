@@ -144,9 +144,9 @@ export class NativeArtifactSession {
     }
     const started = { phase: 'STARTED', requestSha256 }
     this.store.write(key, started)
-    let snapshot
+    let snapshot, source
     try {
-      snapshot = snapshotNativeArtifact({ draftsDirectory: resolve(this.store.directory, 'drafts'), snapshotDirectory: resolve(this.store.directory, 'outputs'), path: args.path })
+      snapshot = snapshotNativeArtifact({ draftsDirectory: resolve(this.store.directory, 'drafts'), snapshotDirectory: resolve(this.store.directory, 'outputs'), path: args.path, onSource: value => { source = value } })
       const contentMimeType = await this.validateSnapshot(snapshot.path, args.mediaTypeHint)
       this.checkActive()
       if (this.store.read('result') || this.store.read('native-terminal')) fail('NATIVE_RESULT_ALREADY_FROZEN')
@@ -155,7 +155,9 @@ export class NativeArtifactSession {
       const artifact = { outputId, displayName: args.displayName, contentMimeType, sha256: snapshot.sha256, byteLength: snapshot.byteLength }
       const captured = { ...started, phase: 'CAPTURED', temporaryName: basename(snapshot.path), artifact }
       this.store.write(key, captured)
-      return this._publish(key, captured)
+      const reply = this._publish(key, captured)
+      if (source) this.store.trackPublishedDraft(artifact, source)
+      return reply
     } catch (error) {
       // Preserve CAPTURED journals for publication recovery. Only a capture or
       // format rejection owns an unpublished temporary file here.

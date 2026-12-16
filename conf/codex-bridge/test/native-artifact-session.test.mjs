@@ -152,3 +152,26 @@ test('a short selector cannot bypass blob integrity', async t => {
   assert.throws(() => session.finalize({...f.terminal,content}, []), /BYTES_CHANGED/)
   assert.equal(f.store.loadResult(), null)
 })
+
+import { existsSync, linkSync, renameSync, symlinkSync } from 'node:fs'
+import { skillDigest } from '../skill-executor.mjs'
+for (const variant of ['committed', 'changed', 'link', 'symlink', 'keep', 'wrong receipt', 'changed output']) {
+  test(`release only live, selected, unchanged duplicate drafts: ${variant}`, async t => {
+    const f = fixture(t), draft = resolve(f.store.directory, 'drafts/a.txt'), other = resolve(f.store.directory, 'drafts/b.txt')
+    f.write('draft'); const a = await f.stage()
+    writeFileSync(other, 'draft'); await f.stage('/outputs/b.txt', 'other')
+    await f.propose([a.artifactRef]); const manifest = f.session.finalize(f.terminal, [])
+    const blob = resolve(f.store.directory, 'outputs', a.outputId)
+    f.store.releaseCommittedToolCopies(manifest); assert.ok(existsSync(draft))
+    if (variant === 'changed') f.write('other')
+    if (variant === 'changed output') writeFileSync(blob, 'other')
+    if (variant === 'link') linkSync(draft, draft + '.link')
+    if (variant === 'keep') writeFileSync(resolve(f.store.directory, 'drafts/.keep'), '')
+    if (variant === 'symlink') { renameSync(draft, draft + '.old'); symlinkSync(other, draft) }
+    f.store.write('receipt', { executionId: manifest.executionId, snapshotDigest: manifest.snapshotDigest, state: 'RESULT_COMMITTED', phase: 'ARCHIVING',
+      manifestId: 'manifest1', resultDigest: 'b'.repeat(64), localResultDigest: variant === 'wrong receipt' ? 'a'.repeat(64) : skillDigest(manifest) })
+    f.store.releaseCommittedToolCopies(manifest); f.store.releaseCommittedToolCopies(manifest)
+    assert.equal(existsSync(draft), variant !== 'committed'); assert.ok(existsSync(other)); assert.ok(existsSync(blob))
+    assert.equal(f.store.readBlob(a.outputId).toString(), variant === 'changed output' ? 'other' : 'draft')
+  })
+}
