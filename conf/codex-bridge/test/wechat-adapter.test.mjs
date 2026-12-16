@@ -100,7 +100,12 @@ class Driver(d.Desktop):
     def __init__(self):
         self.controls={d.TITLE:Control('single'),d.SEND:Control('发送'),d.EDITOR:Control(''),d.HISTORY:Control('')}
         self.app=Control('');self.clicks=0
-    def at(self,k):return self.controls[k]
+    def at(self,k):
+        if k==d.HISTORY+'.0':
+            row=Control(self.controls[d.HISTORY].value)
+            row.get_role_name=lambda:'list item'
+            return row
+        return self.controls[k]
     def sender_pin(self):return 'session'
     def rect(self,b):return (988,722,48,24)
     def click(self,b):
@@ -124,6 +129,18 @@ d.check(ui.overlays()==['1','2'])
 panels[1].value=[]
 ui.rect=lambda a:(1,1,10,10)
 d.check(ui.overlays()==['1','2'])
+class Button(Control):
+    def get_child_count(self):return 0
+    def get_role_name(self):return 'push button'
+buttons=[Button('管理存储空间'),Button('今日不再提醒')]
+panel=Overlay([1,2]);panel.get_child_count=lambda:2;panel.get_child_at_index=lambda i:buttons[i]
+ui=Driver();ui.controls['1']=panel;ui.overlays=lambda:['1'] if not ui.clicks else []
+ui.rect=lambda n:(475,294,282,290) if n==panel else (500,520,232,30)
+ui.click=lambda b:setattr(ui,'clicks',1) if b==buttons[1] else d.check(False)
+buttons[0].value='登录'
+try:ui.clear_storage_notice();raise AssertionError()
+except ValueError:pass
+d.check(not ui.clicks);buttons[0].value='管理存储空间';ui.clear_storage_notice();d.check(ui.clicks==1)
 cfg={'senderPin':'session','friends':{'friend':{'title':d.digest(b'single')}}}
 for case in ('session','title','draft','expired','uncertain'):
     ui=Driver()
@@ -135,6 +152,12 @@ for case in ('session','title','draft','expired','uncertain'):
     d.check(ui.clicks==int(case=='uncertain'))
     d.check(result==('UNKNOWN' if case=='uncertain' else 'REJECTED'))
     d.check(ui.at(d.EDITOR).value==('existing' if case=='draft' else ''))
+for prior,echo,expected in [('', 'report','ACCEPTED'),('report','report','UNKNOWN'),('','different','UNKNOWN')]:
+    ui=Driver();ui.at(d.HISTORY).value=prior
+    def delayed(_):
+        if ui.clicks:ui.at(d.HISTORY).value=echo
+    d.time.sleep=delayed
+    d.check(ui.submit(cfg,'friend','report',lambda:True)==expected and ui.clicks==1)
 `
   const child=spawn('python3',['-IB','-c',code,path],{stdio:['ignore','ignore','inherit']})
   assert.equal((await once(child,'exit'))[0],0)

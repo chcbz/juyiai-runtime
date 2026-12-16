@@ -157,7 +157,42 @@ class Desktop:
         check(editor.get_role_name() == 'text' and editor.get_text(0, -1) == value)
         return editor
 
+    def clear_storage_notice(self):
+        windows = self.overlays()
+        if not windows:
+            return
+        # Never operate on login, update, verification or storage management UI.
+        check(len(windows) == 1)
+        panel = self.at(windows[0])
+        check(panel.get_role_name() == 'filler' and self.rect(panel) == (475, 294, 282, 290))
+        nodes = [panel]
+        for node in nodes:
+            count = node.get_child_count()
+            check(0 <= count <= 48 - len(nodes))
+            nodes.extend(node.get_child_at_index(i) for i in range(count))
+        buttons = [n for n in nodes if n.get_role_name() == 'push button']
+        check(sorted(b.get_name() for b in buttons) == ['今日不再提醒', '管理存储空间'])
+        dismiss = next(b for b in buttons if b.get_name() == '今日不再提醒')
+        check(self.rect(dismiss) == (500, 520, 232, 30) and self.overlays() == windows)
+        self.click(dismiss)
+        time.sleep(.5)
+        check(not self.overlays())
+
+    def last_matches(self, text):
+        # Qt can recycle rows. Compare only the last visible item with this exact
+        # outgoing message; do not store or log any chat history.
+        history = self.at(HISTORY)
+        count = history.get_child_count()
+        check(count >= 0)
+        if not count:
+            return False
+        row = self.at(HISTORY + '.' + str(count - 1))
+        check(row.get_role_name() == 'list item')
+        return row.get_name() == text
+
     def select(self, cfg, account, deadline):
+        check(self.sender_pin() == cfg['senderPin'])
+        self.clear_storage_notice()
         check(self.sender_pin() == cfg['senderPin'] and not self.overlays())
         search = self.at(SEARCH)
         check(search.get_role_name() == 'text' and search.get_name() in ('搜索','Search') and search.get_character_count() == 0)
@@ -184,16 +219,25 @@ class Desktop:
             check(editor.set_text_contents(text))
             time.sleep(.3)
             self.verify(cfg, account, text)
-            before = self.at(HISTORY).get_child_count()
+            already_visible = self.last_matches(text)
             button = self.at(SEND)
             check(button.get_role_name() == 'push button' and button.get_name() == '发送')
             check(self.rect(button) == (988, 722, 48, 24) and active())
             started = True
             self.click(button)
-            time.sleep(1)
-            self.verify(cfg, account, '')
-            # Client UI acceptance only; not a recipient delivery receipt.
-            return 'ACCEPTED' if self.at(HISTORY).get_child_count() > before else 'UNKNOWN'
+            # A cleared editor and a newly visible exact echo indicate local
+            # acceptance only. Poll the same window; never click Send again.
+            for _ in range(12):
+                time.sleep(.25)
+                if not active():
+                    break
+                check(self.sender_pin() == cfg['senderPin'] and not self.overlays())
+                if self.at(EDITOR).get_text(0, -1) == text:
+                    continue
+                self.verify(cfg, account, '')
+                if not already_visible and self.last_matches(text):
+                    return 'ACCEPTED'
+            return 'UNKNOWN'
         except Exception:
             if started:
                 return 'UNKNOWN'
