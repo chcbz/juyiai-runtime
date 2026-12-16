@@ -51,7 +51,8 @@ export function parseSkillCommand(raw) {
   if ([NATIVE_PROGRAM_POLICY, NATIVE_CAPABILITY_POLICY].includes(value.toolPolicyRef) && (value.scope.kind !== "TASK" || value.skills.length !== 1 || value.outputs.dataSchema !== null || !value.outputs.artifactsRequired || value.outputs.mimeTypes.length !== 1 || Object.hasOwn(value, "usageMode"))) fail("SKILL_COMMAND_INVALID")
   if (value.toolPolicyRef === NATIVE_CAPABILITY_POLICY) {
     const p = value.parameters
-    if (value.inputRefs.length || Object.keys(p).sort().join(',') !== 'mode,operation,text' || p.mode !== 'capability'
+    const file = p.input === 'file'
+    if (value.inputRefs.length !== (file ? 1 : 0) || Object.keys(p).sort().join(',') !== (file ? 'input,mode,operation,text' : 'mode,operation,text') || p.mode !== 'capability'
         || !skillId(p.operation) || typeof p.text !== 'string' || !p.text.trim()) fail('SKILL_COMMAND_INVALID')
   }
   const installations = new Set()

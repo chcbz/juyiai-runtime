@@ -265,10 +265,10 @@ for (const metered of [false,true]) test(`metered=${metered}: independent host I
   assert.deepEqual(phases, metered?['STARTED','TERMINAL']:['CHAT:STARTED', 'STARTED', 'CHAT:TERMINAL', 'TERMINAL'])
 })
 
-function directFixture(t, operation = 'images.generate') {
-  const { select, configReadback, rootDir, scope } = fixture(t, 'TASK', 'generate', false, false, 'arbitrary-name')
+function directFixture(t, operation = 'images.generate', file = false) {
+  const { select, configReadback, rootDir, scope } = fixture(t, 'TASK', file ? 'edit' : 'generate', false, false, 'arbitrary-name')
   const command = parseSkillCommand({ ...select.command, toolPolicyRef: NATIVE_CAPABILITY_POLICY,
-    parameters: { mode: 'capability', operation, text: 'a bird' } })
+    parameters: { mode: 'capability', operation, ...(file ? {input:'file'} : {}), text: 'a bird' } })
   const store = new SkillExecutionStore({ rootDirectory: resolve(rootDir, 'direct'), scope: { ...scope, apiOrigin }, command })
   const request = { command, store, entries: select.entries, inputs: [], checkActive() {}, mayStartTurn: true }
   const calls = []
@@ -316,4 +316,30 @@ test('direct request cannot change the granted operation or start after cancella
   await assert.rejects(runDirectCapability({...request,signal:AbortSignal.abort()}, context), {code:'SKILL_LEASE_UNCERTAIN'})
   assert.deepEqual(calls, [])
   assert.equal(request.store.read('native-image-start'), null)
+})
+
+test('direct file: exactly one frozen source, no substitution, no fallback or repeat', async t => {
+  const {request, context, calls} = directFixture(t, 'images.edit', true)
+  const {store, command} = request
+  for (const inputRefs of [[], ['image1','image2']]) assert.throws(() => parseSkillCommand({...command, inputRefs}))
+  const input = {inputRef:'image1', contentMimeType:'image/png', byteLength:String(png.length), sha256:skillHash(png)}
+  store.write('inputs-snapshot', {schemaVersion:1, inputs:[input]})
+  await store.materializeInput(input, async () => [png], () => {})
+  for (const inputs of [[], [{...input,inputRef:'other'}]]) await assert.rejects(runDirectCapability({...request,inputs},context))
+  assert.equal(calls.length,0)
+  request.inputs = [input]
+  await runDirectCapability(request,context)
+  await assert.rejects(runDirectCapability(request,context))
+  assert.deepEqual(calls, [['https://gateway.example/v1/images/edits', { model:'image-model', prompt:'a bird', n:1, output_format:'png',
+    images:[{image_url:`data:image/png;base64,${png.toString('base64')}`}] }]])
+  assert.equal(store.read('native-turn'),null)
+})
+test('concurrent direct orders isolate stores and settle each invocation once', async t => {
+  const jobs = Array.from({length:8}, () => directFixture(t))
+  const results = await Promise.all(jobs.map(({request,context}) => runDirectCapability(request,context)))
+  assert.equal(new Set(jobs.map(({request})=>request.store.read('native-image-start').invocationId)).size,8)
+  for (const [i,{request,calls}] of jobs.entries()) {
+    assert.equal(calls.length,1)
+    assert.deepEqual(request.store.loadResult(),results[i])
+  }
 })

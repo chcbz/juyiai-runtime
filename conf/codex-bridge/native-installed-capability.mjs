@@ -19,7 +19,8 @@ export async function runDirectCapability(request, context) {
   const { command, entries, store, inputs, checkActive, signal, mayStartTurn } = request
   checkActive()
   try {
-    if (!mayStartTurn || command.toolPolicyRef !== NATIVE_CAPABILITY_POLICY || entries.length !== 1 || inputs.length
+    if (!mayStartTurn || command.toolPolicyRef !== NATIVE_CAPABILITY_POLICY || entries.length !== 1
+        || inputs.length !== command.inputRefs.length || inputs.some((item, i) => item.inputRef !== command.inputRefs[i])
         || skillDigest(parseSkillCommand(command)) !== store.commandDigest
         || store.read('result') || store.read('native-thread') || store.read('program-start')) throw new Error('Invalid direct order')
     const adapter = installedCapability(entries[0].descriptor, context.settings)

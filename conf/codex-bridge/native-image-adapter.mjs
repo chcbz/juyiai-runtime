@@ -44,12 +44,13 @@ export const imageAdapter = {
     const { settings, chatProvider, subjectHome, fetchFn } = context
     const { command, entries, store, checkActive, signal } = request
     const operation = pinnedImageOperation(entries[0].descriptor, settings)
-    if (operation !== 'generate' || command.parameters.operation !== `images.${operation}` || store.read('native-image-start'))
+    if (!['generate', 'edit'].includes(operation) || (operation === 'edit') !== (command.parameters.input === 'file')
+        || command.parameters.operation !== `images.${operation}` || store.read('native-image-start'))
       fail('NATIVE_IMAGE_AUTHORIZATION_INVALID')
     const configReadback = await context.configReadback()
     if (selectNativeImageTool({ command, entries, store, settings, chatProvider, configReadback }) !== operation)
       fail('NATIVE_IMAGE_AUTHORIZATION_INVALID')
-    const invoke = prepareNativeImageInvocation({ operation, model: settings.model, pricing: settings, store, checkActive,
+    const invoke = prepareNativeImageInvocation({ operation, inputRefs: command.inputRefs, model: settings.model, pricing: settings, store, checkActive,
       childRouteSha256: nativeImageRouteDigest(operation, settings, chatProvider), subjectHome, chatProvider, configReadback, fetchFn })
     return invoke({ prompt: command.parameters.text, signal })
   },
