@@ -448,6 +448,16 @@ export class SkillConversationLane extends SkillUsageDelivery {
         if (resume?.turnFailureCode != null && !engineTerminalCodes.has(resume.turnFailureCode)) fail('SKILL_RESUME_INVALID')
         const knownTerminal = store.read('engine-failure')
         if (knownTerminal && resume?.turnFailureCode && knownTerminal.code !== resume.turnFailureCode) fail('SKILL_ENGINE_TERMINAL_INVALID')
+        if (resume?.phase === 'CANCELLED') {
+          // Only an authenticated response to this exact run/snapshot can retire recovery.
+          // Never infer cancellation from a missing command, a revoked grant or a 404.
+          if (resume.lease != null || resume.resultManifest != null || resume.allowedWork.length ||
+              resume.turnFailureCode != null || !object(resume.effects) || Object.keys(resume.effects).length) fail('SKILL_RESUME_INVALID')
+          const cancelled = { executionId: command.executionId, runId: command.runId,
+            snapshotDigest: command.snapshotDigest, state: 'CANCELLED' }
+          store.write('cancellation-receipt', cancelled)
+          return { failureReceipt: cancelled }
+        }
         if (resume?.phase === 'FAILED') {
           if (resume.lease != null || resume.resultManifest != null || resume.allowedWork.length) fail('SKILL_RESUME_INVALID')
           return { failureReceipt: await persistFailure(resume.turnFailureCode ?? null) }
@@ -543,7 +553,7 @@ export class SkillConversationLane extends SkillUsageDelivery {
       return persistFailure(terminal.code, receipt.failureCode)
     }
     try {
-      const failureReceipt = store.read('failure-receipt')
+      const failureReceipt = store.read('failure-receipt') || store.read('cancellation-receipt')
       if (failureReceipt) return failureReceipt
       const terminal = store.read('engine-failure')
       if (terminal) {

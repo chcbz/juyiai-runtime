@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import { readdir } from 'node:fs/promises'
 import { directory } from './metered-capture-files.mjs'
 import { deliverDiscussionMetered,discussionBatch,inspectDiscussionReceipts } from './metered-usage-delivery.mjs'
@@ -71,23 +72,36 @@ export class ChatUsageDelivery {
     return this.inbox.pendingUsage().reduce((next, item) => Math.min(next,
       this.retries.get(item.key)?.at ?? this.now()), due)
   }
-  noteSource(key){if(!this.sources.has(key))this.sources.set(key,{at:this.now(),denials:0})}
+  noteSource(key){if(!this.sources.has(key))this.sources.set(key,{at:this.now(),failures:0})}
   async deliver(){
     const errors=await this.deliverLegacy()
     if(!this.scope)return errors
-    if(!this.discovered){for(const key of await this.discussionKeys())this.noteSource(key);this.discovered=true}
+    if(!this.discovered){
+      for(const key of await this.discussionKeys()){
+        // An interrupted mkdir before binding has no deliverable evidence. The writer
+        // calls noteSource after durable binding. Explicit handover still audits every root.
+        const parent=resolve(this.inbox.dir,`discussion-source-${key}`)
+        await directory(parent)
+        if((await readdir(parent)).length)this.noteSource(key)
+      }
+      this.discovered=true
+    }
     const batch=discussionBatch();let checked=0
-    for(const [key,{at,denials}] of this.sources){
+    for(const [key,{at,failures}] of this.sources){
       if(at>this.now())continue
       if(++checked>8 || batch.left===0 || batch.remaining()<=0)break
       this.sources.delete(key)
-      let nextDenials=0
-      try{if(await deliverDiscussionMetered(this.inbox,key,this.scope,this.captureRequest.bind(this),batch))continue}
-      catch(error){if(error?.accessUnconfirmed)nextDenials=Math.min(7,denials+1);errors.push({code:'CHAT_CAPTURE_DELIVERY_PENDING'})}
-      // A correlated refusal is not proof of a rotated session. Back off only this source;
+      let nextFailures=0, sealed=false
+      const before=batch.acknowledged
+      try{if(await deliverDiscussionMetered(this.inbox,key,this.scope,this.captureRequest.bind(this),batch,()=>{sealed=true}))continue}
+      catch(error){
+        if(sealed && batch.acknowledged===before)nextFailures=Math.min(7,failures+1)
+        errors.push({code:'CHAT_CAPTURE_DELIVERY_PENDING'})
+      }
+      // Back off stalled sealed sources only; a fresh ACK resets the delay.
       // keep sealed files and allow an explicit handover audit independently of this timer.
-      const delay=Math.min(300000,5000*2**Math.max(0,nextDenials-1))
-      this.sources.set(key,{at:this.now()+delay,denials:nextDenials})
+      const delay=Math.min(300000,5000*2**Math.max(0,nextFailures-1))
+      this.sources.set(key,{at:this.now()+delay,failures:nextFailures})
     }
     return errors
   }

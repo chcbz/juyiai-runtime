@@ -1085,3 +1085,21 @@ test('live resize wakes newly eligible lanes and never revokes or overfills on s
   for (const token of held) { assert.equal(slots.canDiscover(),false); slots.release(token) }
   assert.equal(slots.canDiscover(),true)
 })
+
+for (const invalid of [false,true]) test(`cancelled resume closes only an inert bound attempt (invalid=${invalid})`,async t=>{
+  const f=fixture(t)
+  const store=new SkillExecutionStore({rootDirectory:resolve(f.options.rootDir,'skill-runs'),scope:{...scope,apiOrigin:f.options.apiOrigin},command:f.c})
+  store.write('attempt',{schemaVersion:1,executionId:f.c.executionId})
+  let count=0
+  const options={...f.options,fetchFn:async url=>{
+    assert.ok(url.pathname.endsWith('/resume'));count++
+    return response(url,{phase:'CANCELLED',allowedWork:invalid?['EXECUTE']:[],effects:{},lease:null,resultManifest:null})
+  }}
+  const lane=new SkillConversationLane(options)
+  const result=await lane.poll({discover:false})
+  if(invalid)assert.equal(result.executionErrors[0].code,'SKILL_RESUME_INVALID')
+  const restarted=new SkillConversationLane(options)
+  assert.equal(restarted.pendingCommands().length,invalid?1:0)
+  if(!invalid){assert.equal(store.read('cancellation-receipt').state,'CANCELLED');await restarted.poll({discover:false})}
+  assert.equal(f.modelCalls(),0);assert.equal(count,1)
+})

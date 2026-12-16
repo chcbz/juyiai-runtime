@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, readFileSync, readdirSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, readFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 import { PersistentChatInbox } from '../chat-runtime.mjs'
@@ -89,4 +89,13 @@ test('stopped CHAT flush cannot confirm a lost ACK or bypass existing retry dela
   assert.equal((await delivery.flush()).confirmed, false)
   assert.equal((await delivery.flush()).confirmed, false)
   assert.equal(calls, 1); assert.equal(inbox.pendingUsage().length, 1)
+})
+
+test('empty pre-binding roots stay auditable but never spin; durable binding can wake delivery',async t=>{
+  const {inbox}=fixture(t),key='b'.repeat(64)
+  mkdirSync(resolve(inbox.dir,'discussion-source-'+key),{mode:0o700})
+  const lane=new ChatUsageDelivery({inbox,scope:{},nativeFetch:()=>assert.fail('empty source has no request')})
+  assert.deepEqual(await lane.deliver(),[]);assert.equal(lane.nextRecoveryAt(),Infinity)
+  assert.equal((await lane.inspectDiscussionSources()).unverified,1)
+  lane.noteSource(key);assert.ok(Number.isFinite(lane.nextRecoveryAt()))
 })

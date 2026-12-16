@@ -108,7 +108,7 @@ export class SkillUsageDelivery {
         if (!['NATIVE_USAGE_RECEIPT_CONFLICT', 'NATIVE_USAGE_SOURCE_MISSING', 'PROVIDER_USAGE_SOURCE_INVALID'].includes(error?.code)) throw error
         this.pendingUsageErrors.push({ executionId: id, code: error.code }); unresolved.add(id)
       }
-      if (store.read('attempt') && !store.read('receipt') && !store.read('failure-receipt')) {
+      if (store.read('attempt') && !store.read('receipt') && !store.read('failure-receipt') && !store.read('cancellation-receipt')) {
         pending.push(command)
         unresolved.add(id)
       }
