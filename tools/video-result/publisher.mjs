@@ -44,8 +44,30 @@ export function reconcile(job,plan,click,rows){
   if(a.state!==0)return null
   return {aid:String(a.aid),bvid:a.bvid,title:plan.title}
 }
-async function populate(page,folder,plan){
-  await page.locator('input[type=file][accept*=".mp4"]').first().setInputFiles(join(folder,'video.mp4'))
+// The file input exists before the uploader binds its change handler. Only retry
+// an idle picker, never an upload in progress, a draft save or final submission.
+export async function selectVideo(page,path,guard){
+  const button=page.getByText('上传视频',{exact:true}).filter({visible:true})
+  const title=titleField(page)
+  for(let attempt=0;attempt<3;attempt++){
+    await page.waitForLoadState('load',{timeout:30000})
+    await button.waitFor({state:'visible',timeout:15000})
+    await page.waitForTimeout(3000)
+    guard()
+    const [picker]=await Promise.all([page.waitForEvent('filechooser',{timeout:10000}),button.click({timeout:8000})])
+    need((await picker.element().getAttribute('accept'))?.includes('.mp4'))
+    await picker.setFiles(path)
+    try{await title.waitFor({state:'visible',timeout:25000});return}
+    catch(error){
+      if(error.name!=='TimeoutError' || attempt===2 || !await button.isVisible() ||
+          await title.count() || await page.getByText(/上传中|上传失败|验证|限频/).first().isVisible())throw error
+      guard()
+      await page.reload({waitUntil:'domcontentloaded'})
+    }
+  }
+}
+async function populate(page,folder,plan,guard){
+  await selectVideo(page,join(folder,'video.mp4'),guard)
   await page.getByText('上传完成',{exact:true}).first().waitFor({timeout:240000})
   await titleField(page).fill(plan.title)
   await editor(page).fill(plan.description)
@@ -179,7 +201,7 @@ export async function publish(job,config,browser,viewer=browser){
   const page=await ctx.newPage(),upload=origin+'/platform/upload/video/frame'
   await page.goto(upload,{waitUntil:'domcontentloaded'})
   need(new URL(page.url()).origin===origin);check()
-  await populate(page,folder,plan);await verifyEditor(page,plan);await owner()
+  await populate(page,folder,plan,()=>{need(page.url().split('?')[0]===upload);check()});await verifyEditor(page,plan);await owner()
   const [response]=await Promise.all([page.waitForResponse(r=>r.url().split('?')[0]===origin+'/x/vupre/web/draft/add' && r.request().method()==='POST'),
     page.getByText('存草稿',{exact:true}).click()])
   need((await response.json()).code===0)
@@ -209,5 +231,11 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
       viewer=await chromium.launch({headless:false,chromiumSandbox:true,executablePath:config.guestChrome})
     }
     process.stdout.write(JSON.stringify(await publish(job,config,browser,viewer)))
+  }catch(error){
+    // No browser text, URLs, session data or content in the service journal.
+    const line=error.stack?.match(/publisher\.mjs:(\d+):/)?.[1]??'0'
+    const kind=error.name==='TimeoutError'?'timeout':'error'
+    console.error(`publisher ${kind} line=${line}`)
+    process.exitCode=1
   }finally{try{await viewer?.close()}finally{await browser.close()}}
 }

@@ -54,3 +54,5 @@
 `editorial.preapprovedIssues=true` 时只接受独立签发的 `scope: "single-issue"` 记录，删除 `operation` 字段，其他检查不变。用同一 ingest 入口先导入，再由供稿方原样交付 `brief.txt`（包括换行，不能让模型重新转写）。以 `approvals/issue-<sourceSha>.json` 匹配，制片前独占写入持久 `state/issue-<sourceSha>.json`，审片和点击前复核。首次领取即消耗，失败不重置，禁止清空或回滚防重记录。无匹配、过期、撤回或其他事项重用一律停止。不与按 operation 审签混用。需另接独立签发方，不能自行签发检索结果。
 
 访客播放另配 `guestChrome` 和 `guestChromeSha256`，指定支持实际播放的 Chrome 可执行文件和内容摘要，不传入登录态。前台公开播放只代表游客实测可开始播放，并非保证全片免登录。
+
+上传使用可见按钮触发的文件选择器，等待标题栏确认接收。仅在页面仍为空闲选择页且未出现上传或验证状态时有限重试。草稿保存和最终点击不重试。提交子进程失败且没有点击凭据时，写入绑定本次意图的 preclick-failed.json，后续只读查询返回 REJECTED；已有点击或历史无证据仍只对账。journal 只记操作摘要前缀、动作、错误类型及代码行，不记录浏览器异常原文。

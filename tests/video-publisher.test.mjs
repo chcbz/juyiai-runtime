@@ -74,3 +74,14 @@ test('direct submission binds the original host settings and exclusive issue cla
   program.original=false
   assert.throws(()=>checkProgram(config,job,claim,sources,raw))
 })
+test('only an idle picker may retry; do not select again after upload starts',async()=>{
+  const {selectVideo}=await import('../tools/video-result/publisher.mjs')
+  let selected=0,active=false
+  const button={filter:()=>button,waitFor:async()=>{},click:async()=>{},isVisible:async()=>!active,first:()=>({isVisible:async()=>false})}
+  const title={waitFor:async()=>{if(selected===1)throw Object.assign(Error('idle'),{name:'TimeoutError'})},count:async()=>0}
+  const page={getByText:()=>button,getByPlaceholder:()=>title,waitForTimeout:async()=>{},waitForLoadState:async()=>{},reload:async()=>{},
+    waitForEvent:async()=>({element:()=>({getAttribute:async()=>'.mp4'}),setFiles:async()=>selected++})}
+  await selectVideo(page,'file',()=>{});assert.equal(selected,2)
+  selected=0;active=true;await assert.rejects(selectVideo(page,'file',()=>{}));assert.equal(selected,1)
+  await assert.rejects(selectVideo(page,'file',()=>{throw Error('expired')}));assert.equal(selected,1)
+})

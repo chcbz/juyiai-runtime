@@ -64,11 +64,20 @@ class Adapter(unittest.TestCase):
     def test_lost_response_only_lookup(self):
         self.render()
         self.assertEqual('UNKNOWN',self.run_step('lookup')['status'])
+        ad.store(self.root/self.op/'click.json', self.base)
         self.lost=True
         with self.assertRaises(TimeoutError): self.run_step('submit')
         with self.assertRaises(FileExistsError): self.run_step('submit')
         self.assertEqual('PUBLIC',self.run_step('lookup')['status'])
         self.assertEqual(['submit','lookup'],self.calls)
+
+    def test_failed_before_click(self):
+        self.render()
+        self.lost=True
+        with self.assertRaises(TimeoutError): self.run_step('submit')
+        with self.assertRaises(FileExistsError): self.run_step('submit')
+        self.assertEqual('REJECTED',self.run_step('lookup')['status'])
+        self.assertEqual(['submit'],self.calls)
 
     def test_mismatch(self):
         self.render()

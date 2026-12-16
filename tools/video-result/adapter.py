@@ -69,13 +69,17 @@ def driver(config, name, payload):
         # The isolated service venv contains PyAV, unlike the system interpreter.
         command = [sys.executable, '-I', str(path), sys.argv[1]]
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, start_new_session=True, cwd='/',
+                          stderr=subprocess.PIPE if name=='publisher' else subprocess.DEVNULL, start_new_session=True, cwd='/',
                           env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}) as child:
         try:
-            output, _ = child.communicate(encode(payload), timeout=timeout)
+            output, errors = child.communicate(encode(payload), timeout=timeout)
         except subprocess.TimeoutExpired:
             os.killpg(child.pid, signal.SIGTERM)
             raise
+        if child.returncode and name == 'publisher':
+            reason = re.search(rb'^publisher (timeout|error) line=[0-9]{1,6}$', errors, re.M)
+            detail = reason[0].decode() if reason else 'driver exit '+str(child.returncode)
+            print(payload['operation'][:12], payload['verb'], detail, file=sys.stderr, flush=True)
         require(child.returncode == 0 and len(output) <= 65536)
         return json.loads(output)
 
@@ -161,7 +165,17 @@ def handle(config, verb, data, inspect, invoke=driver):
     elif not marker.exists():
         return {**reply, 'status':'UNKNOWN'}
     require(json.loads(marker.read_bytes()) == intent)
-    receipt = invoke(config, 'publisher', {**intent, 'verb':verb, 'proof':proof})
+    click = job/'click.json'
+    if verb == 'lookup' and not click.exists() and (job/'preclick-failed.json').exists():
+        require(json.loads((job/'preclick-failed.json').read_bytes()) == intent)
+        return {**reply, 'status':'REJECTED'}
+    try:
+        receipt = invoke(config, 'publisher', {**intent, 'verb':verb, 'proof':proof})
+    except Exception:
+        # The publisher fsyncs click.json before any final click. Never re-enter submit.
+        if verb == 'submit' and not click.exists():
+            store(job/'preclick-failed.json', intent)
+        raise
     require(all(receipt[k] == v for k, v in intent.items()))
     if verb == 'submit':
         store(job/'receipt.json', {key:receipt.get(key) for key in ('aid','bvid')})
@@ -203,7 +217,8 @@ class Handler(BaseHTTPRequestHandler):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 reply = encode(handle(config, self.path[4:], data, inspect))
             self.send_response(200)
-        except Exception:
+        except Exception as error:
+            print('video adapter', type(error).__name__, file=sys.stderr, flush=True)
             reply = b'{}'
             self.send_response(409)
         self.send_header('Content-Type','application/json')
