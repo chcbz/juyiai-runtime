@@ -5446,7 +5446,7 @@ export async function serviceRuntimeRecovery(state, profile, apiOrigin, sendRepo
   if ((!steady || processor.chatAckOutbox?.count() || processor.chatInbox?.count('pending') || processor.chatInbox?.count('recovery') || processor.inbox.count('pending')) && state.runtimeTransport.ready() && confirmed) processor.resume()
   state.executionReportOutbox.sendPending(sendReport)
   if (!steady || state.skillInstallManager.hasPendingRecovery()) {
-    state.skillInstallManager.replayAcks()
+    state.skillInstallManager.replayAcks(undefined, { replayToken: state.skillInstallManager.session })
     await state.skillInstallManager.resumePendingCommands()
     const skillReplayToken = state.skillInstallManager.session
     startBoundedSkillResultReplay({ manager: state.skillInstallManager, replayToken: skillReplayToken,

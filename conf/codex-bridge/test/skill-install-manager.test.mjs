@@ -1080,3 +1080,29 @@ test('approved capability bindings survive native package install and restart wi
   corrupted.data.target.quoteSpecBindings[0].capabilityId = 'unapproved.capability'
   assert.throws(() => parseManagementMessage(corrupted), /SKILL_RESULT_CONFLICT/)
 })
+
+
+test('heartbeat coalesces successful ACKs only within the bound session, independently of results', async t => {
+  const f = setup(t), pkg = f.add(packageFixture())
+  const result = (await f.manager.handle(command(pkg.target))).resultEnvelope
+  const m = restart(f), token = { replayToken: m.session }, sent = []
+  const send = message => { sent.push(JSON.stringify(message)); return true }
+  assert.equal(m.replayAcks(() => false, token), 0)
+  assert.equal(m.hasPendingRecovery(), true)
+  assert.equal(m.replayAcks(send, token), 1)
+  assert.equal(m.replayAcks(send, token), 0)
+  assert.equal(m.hasPendingRecovery(), true)
+  assert.equal(m.replayResults(() => false, token), 0)
+  assert.equal(m.hasPendingRecovery(), true)
+  assert.equal(m.replayResults(() => true, token), 1)
+  assert.equal(m.hasPendingRecovery(), false)
+  assert.equal(m.pendingResults().length, 1)
+  m.bindSession(null); m.bindSession(token.replayToken)
+  assert.equal(m.hasPendingRecovery(), true)
+  assert.equal(m.replayAcks(send, token), 0)
+  assert.equal(m.replayAcks(send, { replayToken: m.session }), 1)
+  assert.equal(sent[0], sent[1])
+  m.acknowledgeResultReceipt(receiptFor(result))
+  assert.equal(m.hasPendingRecovery(), false)
+  assert.equal(m.replayAcks(send), 0)
+})

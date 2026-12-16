@@ -815,6 +815,7 @@ export class SkillInstallManager {
       unownedLockStaleMs, maxReplayBatch, atomicFs, checkpoint })
     this.lockOwner = null; this.lockOwnerSha256 = ''; this.healthError = null; this.session = null
     this.verifyCandidate = null; this.tail = Promise.resolve(); this.replayToken = null; this.replayed = new Set()
+    this.ackReplaySessions = new WeakMap()
   }
 
   initialize() {
@@ -1455,18 +1456,24 @@ export class SkillInstallManager {
   }
   hasPendingRecovery() {
     const state = this._load()
-    return Object.values(state.commands).some(row => !row.receipt && (row.result || row.state === 'RECEIVED')) ||
-      Object.values(state.messages).some(({ ack }) => !this._command(state, ack.data.commandId)?.receipt)
+    const sent = this.ackReplaySessions.get(this.session)
+    return Object.values(state.commands).some(row => !row.receipt && (row.state === 'RECEIVED' ||
+      (row.result && (!this.session || this.replayToken !== this.session || !this.replayed.has(row.result.messageId))))) ||
+      Object.values(state.messages).some(({ ack }) => !sent?.has(ack.messageId) && !this._command(state, ack.data.commandId)?.receipt)
   }
-  replayAcks(sendFn = this.sendResultFn) {
-    if (!this.session || typeof sendFn !== 'function') return 0
+  replayAcks(sendFn = this.sendResultFn, { replayToken = null } = {}) {
+    if (!this.session || typeof sendFn !== 'function' || (replayToken && replayToken !== this.session)) return 0
     const state = this._load()
+    // Coalesce proactive recovery only. Transport success is not a receipt;
+    // reconnect, explicit replay and direct redelivery still use the durable bytes.
+    const sentIds = replayToken && (this.ackReplaySessions.get(replayToken) || new Set())
+    if (replayToken) this.ackReplaySessions.set(replayToken, sentIds)
     let sent = 0
     for (const { ack } of Object.values(state.messages)) {
-      // An authenticated durable result receipt already proves server acceptance.
-      // Keep history and direct duplicate delivery handling, but retire proactive ACK replay.
-      if (this._command(state, ack.data.commandId)?.receipt) continue
+      if (replayToken && replayToken !== this.session) break
+      if (sentIds?.has(ack.messageId) || this._command(state, ack.data.commandId)?.receipt) continue
       if (sendFn(ack) !== true) break
+      sentIds?.add(ack.messageId)
       sent++
     }
     return sent
