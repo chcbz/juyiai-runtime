@@ -1049,9 +1049,60 @@ export class SkillInstallManager {
       ...(target.quoteSpecBindings ? { quoteSpecBindings: structuredClone(target.quoteSpecBindings) } : {}),
       enabled: current?.enabled ?? false, policyRevision: current?.revision || c.skillRevision }
   }
+  // Only a journal-selected historical installation may be rehydrated. Current
+  // discovery stays journal-only; the offline index is never execution authority.
+  _restoreRetained(installation, current) {
+    const id = installation.target.skillInstallationId, root = this._packagePath(id)
+    if (!installation.activated || current?.target?.skillInstallationId === id || existsSync(root)) return
+    const cold = resolve(this.stateRoot, 'retained-v1'), objects = resolve(cold, 'objects')
+    if (!existsSync(cold)) return
+    const check = ok => { if (!ok) throw new SkillInstallError(SKILL_INSTALL_FAILURE.CONFLICT, 'retained package integrity conflict') }
+    for (const dir of [cold, objects, this.packagesDir, this.stagingDir]) {
+      const st = lstatSync(dir)
+      check(realpathSync(dir) === dir && st.isDirectory() && st.uid === process.geteuid() && !(st.mode & 0o077))
+    }
+    const index = parseDurableBytes(readDurableBytes(resolve(cold, 'index.json'), 16 * 1024 ** 2))
+    const descriptor = index.packages?.[this.scope.digest]?.[this._key(id)]
+    check(index.schema === 1 && descriptor?.tree === installation.packageTreeDigest && installation.marker.scopeDigest === this.scope.digest
+      && this._same(installation.marker.target, installation.target) && Array.isArray(descriptor.files) && Array.isArray(descriptor.directories)
+      && descriptor.files.length <= this.maxEntries && descriptor.directories.length <= this.maxEntries + 1)
+    const stage = resolve(this.stagingDir, `restore-${randomUUID()}`)
+    mkdirSync(stage, { mode: 0o700 })
+    try {
+      for (const [name, mode] of descriptor.directories) {
+        check(mode === 0o700)
+        if (name !== '.') createDirectoryTree(stage, safeArchivePath(name).normalized)
+      }
+      let remaining = this.maxExtractedBytes
+      for (const [name, mode, hash, inline] of descriptor.files) {
+        if (name === MARKER_NAME) {
+          check(hash === null && typeof inline === 'string' && [0o600, 0o644].includes(mode))
+          const bytes = Buffer.from(inline, 'hex')
+          check(bytes.toString('hex') === inline && this._same(parseDurableBytes(bytes), installation.marker))
+          writeExtractedFile(stage, MARKER_NAME, bytes, mode)
+          chmodSync(resolve(stage, MARKER_NAME), mode)
+          continue
+        }
+        check(safeArchivePath(name).normalized === name && mode === 0o644 && inline === null && typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash))
+        const bytes = readDurableBytes(resolve(objects, hash), Math.min(remaining, this.maxEntryBytes))
+        check(sha256Hex(bytes) === hash)
+        remaining -= bytes.length
+        writeExtractedFile(stage, name, bytes, mode)
+      }
+      const verified = path => this._same(readJson(resolve(path, MARKER_NAME)), installation.marker)
+        && skillPackageTreeDigest(path) === installation.packageTreeDigest
+      check(verified(stage))
+      syncTree(stage)
+      const move = this.atomicFs.renameNoReplace(stage, root)
+      // A competing reader can win publication, never overwrite its result.
+      if (!move.ok) check(existsSync(root) && verified(root))
+      fsyncDirectory(this.packagesDir)
+    } finally { rmSync(stage, { recursive: true, force: true }) }
+  }
   _verifiedInstallation(state, id) {
     const installation = this._installation(state, id)
     if (!installation) throw new SkillInstallError('SKILL_STATE_CONFLICT', 'exact installation missing')
+    this._restoreRetained(installation, this._skill(state, installation.skillKey))
     const root = this._packagePath(id), markerPath = resolve(root, MARKER_NAME)
     if (!existsSync(markerPath) || !lstatSync(markerPath).isFile() || lstatSync(markerPath).nlink !== 1 || lstatSync(markerPath).uid !== process.geteuid() || (lstatSync(markerPath).mode & 0o022) || lstatSync(markerPath).isSymbolicLink() || !this._same(readJson(markerPath), installation.marker)
         || skillPackageTreeDigest(root) !== installation.packageTreeDigest) throw new SkillInstallError(SKILL_INSTALL_FAILURE.CONFLICT, 'managed immutable package changed')
@@ -1256,6 +1307,7 @@ export class SkillInstallManager {
     return rows.filter(row => row?.activated).flatMap(row => {
       const current = this._skill(state, row.skillKey)
       const active = Boolean(current && !current.removed && current.target.skillInstallationId === row.target.skillInstallationId)
+      if (includeRetained && !active) this._restoreRetained(row, current)
       return !includeRetained && !active ? [] : [{ ...this._descriptor(row, current), active, instructionSha256: row.instructionSha256 }]
     })
   }

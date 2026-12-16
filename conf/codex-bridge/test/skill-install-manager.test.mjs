@@ -1106,3 +1106,37 @@ test('heartbeat coalesces successful ACKs only within the bound session, indepen
   assert.equal(m.hasPendingRecovery(), false)
   assert.equal(m.replayAcks(send), 0)
 })
+
+test('retained package restores exact bytes only for a selected old installation, rejects corrupt objects', async t => {
+  const { writeFileSync } = await import('node:fs'), { createHash } = await import('node:crypto')
+  const f = setup(t), { pkg: old } = await installed(f), next = f.add(packageFixture({ version: '2.0.0', executable: true }))
+  const upgrade = command(next.target, { action: 'UPGRADE', source: old.target, skillChangeId: 'sc_upgrade', skillRevision: '2', fencingToken: '2' })
+  assert.equal(outcome(await f.manager.handle(upgrade)), 'PREPARED')
+  assert.equal(outcome(await f.manager.handle(activate(upgrade))), 'APPLIED')
+  const id = old.target.skillInstallationId, row = f.manager.listInstalledSkills({includeRetained:true, skillInstallationId:id})[0]
+  const cold = resolve(f.manager.stateRoot, 'retained-v1'), objects = resolve(cold, 'objects')
+  mkdirSync(objects, {recursive:true, mode:0o700})
+  const files = [], {readdirSync, lstatSync} = await import('node:fs')
+  const directories = [['.', 0o700]]
+  const visit = prefix => {
+    for (const name of readdirSync(resolve(row.packageRoot, prefix))) {
+      const key = prefix ? `${prefix}/${name}` : name, path = resolve(row.packageRoot, key)
+      if (lstatSync(path).isDirectory()) { directories.push([key, 0o700]); visit(key); continue }
+      const data = readFileSync(path), hash = createHash('sha256').update(data).digest('hex')
+      if (key === '.cyf-installation.json') files.push([key, 0o644, null, data.toString('hex')])
+      else { files.push([key, 0o644, hash, null]); writeFileSync(resolve(objects, hash), data, {mode:0o600}) }
+    }
+  }
+  visit('')
+  const index = {schema:1, packages:{[f.manager.scope.digest]:{[f.manager._key(id)]:{tree:row.packageTreeDigest, directories, files}}}}
+  writeFileSync(resolve(cold,'index.json'), JSON.stringify(index), {mode:0o600})
+  rmSync(row.packageRoot, {recursive:true})
+  assert.equal(f.manager.installedDescriptors()[0].skillVersion, '2.0.0')
+  assert.ok(!existsSync(row.packageRoot))
+  const select = () => f.manager.installedDescriptors({includeRetained:true, skillInstallationId:id})[0]
+  const object = resolve(objects, files.find(x=>x[2])[2]), data = readFileSync(object)
+  writeFileSync(object, 'changed'); assert.throws(select); assert.ok(!existsSync(row.packageRoot))
+  writeFileSync(object, data); assert.equal(select().skillVersion, '1.0.0')
+  assert.equal(f.manager.listInstalledSkills({includeRetained:true, skillInstallationId:id})[0].packageTreeDigest, row.packageTreeDigest)
+  assert.equal(f.manager.listInstalledSkills()[0].skillVersion, '2.0.0'); assert.equal(f.downloads(), 2)
+})
