@@ -96,6 +96,7 @@ export async function channelFixture(t, { ackRegistration = true, messageWorkNot
           comparePreparedInstruction: (outputs,pin,session) => { (state.instructionReads ||= []).push([outputs,pin,session.sessionGeneration]);return state.preparedGroup; },
           comparePreparedLocalTask: outputs => { (state.preparedReads ||= []).push(outputs);return comparePrepared ? comparePrepared(outputs) : state.preparedGroup; },
           modelIdle: () => !state.busy, prepareModel: model => state.prepareModel(model),
+          videoProbeSha: () => state.videoSha,
           messageWorkAvailable: () => { state.messageHints = (state.messageHints || 0) + 1; },
           nativeWorkAvailable: () => { state.workHints = (state.workHints || 0) + 1; },
           bindWorkspaceFileWorkNotifications: version => { state.fileWorkNotificationVersion = version; },

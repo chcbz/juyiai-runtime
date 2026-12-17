@@ -62,7 +62,10 @@ export async function videoStep({selection,until,post,adapter,current,verify=ano
   if(await verify(work))await update('public',materialSha,work.bvid)
 }
 
-async function run(state) {
+const selectionDigest = ({mid,publicationSha,creator,publisher}) => skillDigest([
+  mid,publicationSha,creator.installationId,creator.packageSha256,publisher.installationId,publisher.packageSha256])
+
+function device(state) {
   const {skillRegistry:registry,runtimeTransport:transport,profile}=state
   const fence=registry.fence
   const read=()=>readNativeSkillSubjectConfig({file:profile.skillExecutionConfigFile,scope:registry.scope})?.nativeVideo
@@ -79,6 +82,23 @@ async function run(state) {
         && pins.some(p=>p.skillKey===key && !p.manifestSha256 && p.skillInstallationId===pin.installationId && p.packageSha256===pin.packageSha256))
       && skillDigest(read())===digest && socketIdentity(socket)===inode
   }
+  return {selection,until,current,socket,transport,profile}
+}
+
+// Only advertise a locally usable, unexpired binding. A bad device cannot break presence.
+export function videoProbeSha(state) {
+  try {
+    if(state.nativeVideoFlight || installed(state.skillRegistry).length!==2)return
+    const probe=device(state)
+    if(probe && Date.now()<probe.until && probe.current())return selectionDigest(probe.selection)
+  } catch { /* normal take reports local configuration errors */ }
+}
+
+async function run(state) {
+  const active=device(state)
+  if(!active)return
+  const {selection,until,current,socket,transport,profile}=active
+  if(Date.now()<until && current() && transport.consumeVideoIdle?.(selectionDigest(selection)))return
   async function post(verb,data) {
     const id=randomUUID()
     const res=await transport.nativeFetch(new URL(`/internal/agent/executions/videos/${verb}`,profile.workspaceFileApiOrigin),{

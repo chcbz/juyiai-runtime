@@ -52,7 +52,7 @@ import { hostSkillSlots, SkillConversationLane } from './skill-conversation.mjs'
 import { runProgram } from "./program-executor.mjs"
 import { NATIVE_PROGRAM_POLICY, NATIVE_CAPABILITY_POLICY } from "./skill-executor.mjs"
 import { messageDeviceForState, openMessageTools, pollNativeMessages, wakeNativeMessages } from './native-message.mjs'
-import { pollNativeVideos } from "./native-video.mjs"
+import { pollNativeVideos, videoProbeSha } from "./native-video.mjs"
 import { comparePreparedInstructionConfiguration, measureInstalledInstructionConfiguration, measureInstalledScopeConfiguration, compareProspectiveTaskConfiguration, nativeExecutionRequestBinding, runNativeExecution } from './native-execution.mjs'
 import { installedCostProfiles } from './cost-profile-report.mjs'
 import { initializeNativeToolchain } from './native-document-toolchain.mjs'
@@ -6633,6 +6633,7 @@ export const createRuntimeExecutionHost = ({ agents, runtimeInstanceId, apiOrigi
             resolvePreparedNativeSkillConfiguration([selected],subjectConfig),settings,runtimeFileAuthProvider(state.profile),
             state.appServerAdapter?.readback?.config)
         },
+        videoProbeSha: () => videoProbeSha(entry.state),
         messageWorkAvailable: () => wakeNativeMessages(entry.state),
         nativeWorkAvailable: () => { entry.state.conversationNativeWakeup?.wake() },
         matchesSkillManagementAck: envelope => entry.state?.skillInstallManager.matchesDurableAckEnvelope(envelope) === true,

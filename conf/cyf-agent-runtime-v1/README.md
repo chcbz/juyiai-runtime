@@ -694,3 +694,10 @@ with the existing subject and session fields only. The hint cannot authorize a s
 An empty take suppresses discovery for 90 seconds, checked on the existing heartbeat;
 loss near an order deadline can still result in expiry. Unnegotiated sessions retain
 heartbeat discovery. Explicit operations, receipt recovery and video presence are unchanged.
+
+### Idle video presence
+
+An eligible device adds only `videoProbeSha` to `agent.presence`. The existing
+staggered discovery can skip a take only with a matching, current `videoIdleSha`
+receipt. A receipt expires in five seconds and is consumed once. No extra timer,
+wait for a receipt, command authority or local queue. Old peers still use HTTP.

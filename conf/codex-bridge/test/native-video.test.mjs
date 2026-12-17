@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {anonymousWork,videoStep,pollNativeVideos} from '../native-video.mjs'
+import {anonymousWork,videoStep,pollNativeVideos,videoProbeSha} from '../native-video.mjs'
 import {skillHash} from '../skill-executor.mjs'
 import {skillConversationHttpScope} from '../../cyf-agent-runtime-v1/lib/runtime-client.mjs'
 import {createServer} from 'node:http'
@@ -57,7 +57,12 @@ test('heartbeat uses owner pins, local socket and v1, without overlapping or sen
     assert.ok(skillConversationHttpScope(url,opts));assert.ok(!skillConversationHttpScope(url,{}));requests.push(url.pathname.split('/').at(-1))
     return {ok:true,json:async()=>({requestId:opts.headers['X-Request-Id'],protocolVersion:1,code:'E0',data:url.pathname.endsWith('/take')?[job]:{phase:'CHECK'}})}
   }},profile:{workspaceFileApiOrigin:'https://fixture.invalid',skillExecutionConfigFile:file}}
+  const digest=videoProbeSha(state)
+  assert.equal(digest,skillHash(JSON.stringify(['123',selection.publicationSha,'video-create',selection.creator.packageSha256,'bilibili-publish',selection.publisher.packageSha256])))
+  state.runtimeTransport.consumeVideoIdle=sha=>sha===digest
+  pollNativeVideos(state);await state.nativeVideoFlight;assert.deepEqual(requests,[])
+  delete state.runtimeTransport.consumeVideoIdle
   pollNativeVideos(state);pollNativeVideos(state);await state.nativeVideoFlight
   assert.equal(state.nativeVideoError,null);assert.deepEqual(requests,['take','/v1/render','seal','/v1/submit'])
-  skills[0].packageSha256=operation;pollNativeVideos(state);await state.nativeVideoFlight;assert.ok(state.nativeVideoError);assert.equal(requests.length,4)
+  skills[0].packageSha256=operation;assert.equal(videoProbeSha(state),undefined);pollNativeVideos(state);await state.nativeVideoFlight;assert.ok(state.nativeVideoError);assert.equal(requests.length,4)
 })

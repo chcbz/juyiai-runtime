@@ -98,6 +98,7 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
       let socket = null; let observer = null; let abort = null; let loop = null; let channelConfirmed = false;
       let admitted = true; let activation = null; let resolveActivated; let rejectActivated; let closed = null;
       let lastPresenceSentAt = null; let lastPresenceAckAt = null; let channelState = 'initializing'; let lastFailure = null;
+      let videoProbe = null;
       let nativeWorkEnabled = false, messageWorkEnabled = false;
       let positionWorkEnabled = false, positionDue = 0, positionDirty = false, positionFlight = null;
       // O(1) state per activated subject, no per-task subscriptions. Presence samples only after an
@@ -187,6 +188,12 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
       const transport = {
         ready, reportReady: () => admitted && channelConfirmed && !!client.currentSession && socket?.readyState === 1, send, readyCommandTypes: () => ready() ? executor.readyCommandTypes().filter(type => requestTypes.includes(type)) : [], headers: () => client.sessionHeaders(),
         acknowledge: (command, status, version) => client.acknowledge(runtimeAckWireContext(command), status, version, { signal: abort?.signal }), nativeFetch: (url, opts) => client.nativeFetch(url, opts),
+        consumeVideoIdle: sha => {
+          const probe = videoProbe;
+          videoProbe = null;
+          return probe?.confirmed === true && probe.session === client.currentSession && probe.sha === sha &&
+            performance.now() - probe.sentAt < 5000;
+        },
         messageWorkEnabled: () => messageWorkEnabled,
         refreshCapabilities: register
       };
@@ -197,7 +204,7 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
         replay = Promise.resolve().then(() => executor.resume({ heartbeat })).catch(error => logger('runtime-replay-failed', { code: error.code || 'REPLAY_FAILED' }));
         void replay.finally(() => { replay = null; });
       };
-      const disconnect = () => { models?.reset(); reportCosts=costProfileReporter();profileSequence=0n;profileSha=null;recheckProfile=null;registrationEpoch++; channelState = 'disconnected'; lastPresenceAckAt = null; registeredAt = null; serviceReadyAt = null; channelConfirmed = false; managementSession = null; observer?.disconnect(); executor.disconnected(); client.invalidateSession(); };
+      const disconnect = () => { videoProbe = null; models?.reset(); reportCosts=costProfileReporter();profileSequence=0n;profileSha=null;recheckProfile=null;registrationEpoch++; channelState = 'disconnected'; lastPresenceAckAt = null; registeredAt = null; serviceReadyAt = null; channelConfirmed = false; managementSession = null; observer?.disconnect(); executor.disconnected(); client.invalidateSession(); };
       const connectOnce = async signal => {
         channelState = 'connecting';
         const authStart=performance.now();
@@ -373,6 +380,9 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
               }
               // Do not log the frame, arbitrary trace fields, error text or tokens.
               lastPresenceAckAt = Date.now();
+              if (videoProbe && payload.code === 'E0' && payload.status === 'online' &&
+                  payload.correlationId === videoProbe.id && payload.videoIdleSha === videoProbe.sha &&
+                  session === videoProbe.session) videoProbe.confirmed = true;
               if (models && payload.code === 'E0' && payload.status === 'online'
                   && ['installationId','hostId','sessionGeneration'].every(key => payload[key] === session[key])) {
                 models.receive(payload.correlationId, payload.modelTarget);
@@ -456,9 +466,11 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
             } catch { /* a changed/unavailable toolchain withdraws, never warms the engine */ }
             epoch=observeProfile(sha);
           }
-          const presence = module.buildProtocolEnvelope('agent.presence', { messageId:randomUUID(), ...(epoch?{configurationEpoch:epoch}:{}),
+          const sha = readyWithHealth(healthy) ? executor.videoProbeSha?.() : null;
+          const presence = module.buildProtocolEnvelope('agent.presence', { messageId:randomUUID(), ...(sha ? {videoProbeSha:sha} : {}), ...(epoch?{configurationEpoch:epoch}:{}),
             ...(models ? { modelSync:1, modelTransition:models.snapshot() } : {}),
             status: readyWithHealth(healthy) ? 'online' : 'offline', durableStateHealthy: healthy }, executor.state().profile, instanceId);
+          videoProbe = sha ? { sha, id:presence.messageId, session:client.currentSession, sentAt:performance.now() } : null;
           models?.sent(presence.messageId);
           if (send(presence)) lastPresenceSentAt = Date.now();
           // Health revocation never removes authorization to report known outcomes.
