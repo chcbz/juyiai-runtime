@@ -552,6 +552,13 @@ Keep the existing `hostingControlPath`, `configVersion`, `managedRoot`, `scopes`
 }
 ```
 
+`pollIntervalMs` is the active exchange interval. With the example above,
+consecutive verified empty replies wait 1, 2, 4, then 5 seconds between checks,
+without rewriting the empty journal. Larger configured intervals are not shortened.
+A newly persisted result is sent immediately; missing ACKs, duplicate requests
+and transient failures retry at the active interval. Directory refresh and Agent
+business channels are independent of this management loop.
+
 No listener or tunnel is needed. Follow [host registration](HOSTING-CONTROL.md)
 to generate and locally confirm one private host credential. Outbound `scopes`
 may be empty: live execution uses the precise authenticated Agent directory context,

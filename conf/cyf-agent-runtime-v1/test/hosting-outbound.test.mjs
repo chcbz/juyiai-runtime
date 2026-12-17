@@ -226,3 +226,51 @@ test('shared target M fixture prepares only the isolated target before payment',
   assert.deepEqual(Object.keys(ctx.worker.control.state.subjects), []);
   assert.equal(ctx.f.enrollmentCount(), 0);
 });
+
+test('verified idle exchanges back off without touching the journal', async t => {
+  const ctx = await fixture(t, body => response(body.requestId, reply()));
+  ctx.worker.persist = async () => assert.fail('idle write');
+  for (const [base, expected] of [[1000, 14], [8000, 8]]) {
+    const abort = new AbortController(); const delays = []; let elapsed = 0;
+    await ctx.worker.run({ signal: abort.signal, pollIntervalMs: base, waitFn: async ms => {
+      delays.push(ms); elapsed += ms;
+      if (elapsed >= 60000) abort.abort();
+    } });
+    assert.equal(delays.length, expected);
+    assert.deepEqual(delays.slice(0, 5), base === 1000 ? [1000, 2000, 4000, 5000, 5000] : Array(5).fill(base));
+  }
+});
+
+test('after idle, send fresh receipt immediately but pace missing ACK and duplicate retries', async t => {
+  const abort = new AbortController(); const delays = []; const sentAt = []; let elapsed = 0;
+  const ctx = await fixture(t, (body, count) => {
+    sentAt.push(elapsed);
+    return response(body.requestId, count === 5 || count === 7 ? reply(inventory())
+      : count === 8 ? reply(null, body.data.result.messageId) : reply());
+  });
+  await ctx.worker.run({ signal: abort.signal, waitFn: async ms => {
+    delays.push(ms); elapsed += ms;
+    if (ctx.calls.length >= 10) abort.abort();
+  } });
+  assert.deepEqual(sentAt, [0, 1000, 3000, 7000, 12000, 12000, 13000, 14000, 15000, 16000]);
+  assert.equal(delays.at(-1), 2000);
+  const receipt = ctx.calls[5].body.data.result;
+  assert.equal(receipt.correlationId, 'inventory-1');
+  for (const i of [6, 7]) assert.deepEqual(ctx.calls[i].body.data.result, receipt);
+  assert.equal((await readPrivateJson(ctx.worker.path)).result, null);
+});
+
+test('transient failure resets idle delay; interrupted command is never considered idle', async t => {
+  const ctx = await fixture(t, (body, count) => {
+    if (count === 4) throw Object.assign(Error('offline'), { code: 'ECONNRESET' });
+    return response(body.requestId, reply());
+  });
+  const abort = new AbortController(); const delays = [];
+  await ctx.worker.run({ signal: abort.signal, waitFn: async ms => {
+    delays.push(ms);
+    if (delays.length === 4) await ctx.worker.persist({ ...ctx.worker.state, command: inventory() });
+    if (delays.length === 7) abort.abort();
+  } });
+  assert.deepEqual(delays, [1000, 2000, 4000, 1000, 1000, 1000, 1000]);
+  assert.equal(ctx.worker.state.command.messageId, 'inventory-1');
+});

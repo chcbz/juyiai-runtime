@@ -133,6 +133,9 @@ export class HostingOutbound {
       }
       if (this.state.command && !pending) return; // Unknown execution is not an empty queue.
       if (pending && !acknowledged) return; // Never drop an unconfirmed result on an empty poll.
+      // Only a validated empty response against a clean journal is idle. An ACK
+      // still needs a durable clear, even if it delivered no next command.
+      if (!pending && reply.command === null) return 'idle';
       await this.persist({ ...this.state, command: reply.command, result: null });
       await this.executePending();
     } finally { this.active = false; }
@@ -140,8 +143,14 @@ export class HostingOutbound {
 
   async run({ signal, pollIntervalMs = 1000, waitFn = wait }) {
     if (!signal || !Number.isSafeInteger(pollIntervalMs) || pollIntervalMs < 1) fail('HOSTING_OUTBOUND_RUN_INVALID');
+    // This host credential cannot receive commands on an enrolled Agent's socket.
+    // Bound the extra discovery delay, without speeding up slower configurations.
+    const idleLimitMs = Math.max(pollIntervalMs, 5000);
+    let delayMs = pollIntervalMs;
     while (!signal.aborted) {
-      try { await this.exchange(signal); }
+      const previousResult = this.state?.result;
+      let outcome;
+      try { outcome = await this.exchange(signal); }
       catch (cause) {
         if (signal.aborted) return;
         const category = classifyRuntimeError(cause).kind;
@@ -149,7 +158,12 @@ export class HostingOutbound {
         // No message, URL, token, command content or raw exception in diagnostics.
         this.logger('hosting-outbound-retry', { category });
       }
-      if (!signal.aborted) await waitFn(pollIntervalMs, signal);
+      if (outcome !== 'idle') delayMs = pollIntervalMs;
+      // Send a newly persisted receipt immediately. An unchanged receipt (lost
+      // ACK or duplicate command) must still wait, never spin on the server.
+      if (this.state?.result && this.state.result !== previousResult) continue;
+      if (!signal.aborted) await waitFn(delayMs, signal);
+      if (outcome === 'idle') delayMs = Math.min(idleLimitMs, delayMs * 2);
     }
   }
 
