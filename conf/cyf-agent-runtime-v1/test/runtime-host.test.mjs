@@ -2157,3 +2157,18 @@ test('negotiated position discovery coalesces hints, fences sessions and skips i
   await c.adapters.heartbeat();await c.tick();assert.equal(state.reconciliation.length,5);
   assert.deepEqual(state.accepted,[]);assert.equal(state.workHints,undefined);
 });
+
+for (const version of [null, 1]) test(`result message negotiation ${version} fences hints independently`, async t => {
+  const c = await channelFixture(t, {messageWorkNotifications:version, nativeWorkNotifications:1});
+  await c.executors[0].activate(); await c.tick();
+  const socket=c.sockets[0], state=c.states()[0];
+  const registration=socket.sent.find(frame=>frame.messageType==='agent.register');
+  assert.equal(registration.messageWorkNotifications,1);
+  assert.equal(state.transport.messageWorkEnabled(),version===1);
+  const hint=nativeWorkHint(registration); hint.data.lane='RESULT_MESSAGE';
+  socket.receive({...hint,data:{...hint.data,agentId:'other'}});
+  socket.receive({...hint,data:{...hint.data,sessionGeneration:'2'}});
+  socket.receive(hint); await c.tick();
+  assert.equal(state.messageHints,version===1?1:undefined);
+  assert.equal(state.workHints,undefined); assert.deepEqual(state.accepted,[]);
+});

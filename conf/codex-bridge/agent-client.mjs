@@ -51,7 +51,7 @@ import { materialProfileFromInputCarriers } from './skill-config-candidate.mjs'
 import { hostSkillSlots, SkillConversationLane } from './skill-conversation.mjs'
 import { runProgram } from "./program-executor.mjs"
 import { NATIVE_PROGRAM_POLICY, NATIVE_CAPABILITY_POLICY } from "./skill-executor.mjs"
-import { messageDeviceForState, openMessageTools, pollNativeMessages } from './native-message.mjs'
+import { messageDeviceForState, openMessageTools, pollNativeMessages, wakeNativeMessages } from './native-message.mjs'
 import { pollNativeVideos } from "./native-video.mjs"
 import { comparePreparedInstructionConfiguration, measureInstalledInstructionConfiguration, measureInstalledScopeConfiguration, compareProspectiveTaskConfiguration, nativeExecutionRequestBinding, runNativeExecution } from './native-execution.mjs'
 import { installedCostProfiles } from './cost-profile-report.mjs'
@@ -5438,6 +5438,10 @@ export const stopNativeConversationPoller = state => {
 // Spread only eligible background takes. A slow external action must not hold
 // the next lane, session recovery, or the shared heartbeat loop.
 function cancelDiscovery(state) {
+  if (state.processor?.paused || state.disposed) {
+    state.messageDiscoveryReady = false
+    state.messageDiscovery = null
+  }
   for (const timer of state.discoveryTimers?.values() ?? []) clearTimeout(timer)
   state.discoveryTimers = null
 }
@@ -5481,6 +5485,7 @@ export async function serviceRuntimeRecovery(state, profile, apiOrigin, sendRepo
       isStable: () => state.runtimeTransport?.reportReady() && state.skillInstallManager.session === skillReplayToken })
   }
   if (!steady || !confirmed || processor.paused) cancelDiscovery(state)
+  state.messageDiscoveryReady = confirmed && !processor.paused
   if (confirmed && !processor.paused) {
     const defer = steady ? staggerDiscovery(state) : undefined
     pollNativeMessages(state, defer)
@@ -6628,6 +6633,7 @@ export const createRuntimeExecutionHost = ({ agents, runtimeInstanceId, apiOrigi
             resolvePreparedNativeSkillConfiguration([selected],subjectConfig),settings,runtimeFileAuthProvider(state.profile),
             state.appServerAdapter?.readback?.config)
         },
+        messageWorkAvailable: () => wakeNativeMessages(entry.state),
         nativeWorkAvailable: () => { entry.state.conversationNativeWakeup?.wake() },
         matchesSkillManagementAck: envelope => entry.state?.skillInstallManager.matchesDurableAckEnvelope(envelope) === true,
         matchesSkillInstallResult: envelope => entry.state?.skillInstallManager.matchesDurableResultEnvelope(envelope) === true,

@@ -98,7 +98,7 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
       let socket = null; let observer = null; let abort = null; let loop = null; let channelConfirmed = false;
       let admitted = true; let activation = null; let resolveActivated; let rejectActivated; let closed = null;
       let lastPresenceSentAt = null; let lastPresenceAckAt = null; let channelState = 'initializing'; let lastFailure = null;
-      let nativeWorkEnabled = false;
+      let nativeWorkEnabled = false, messageWorkEnabled = false;
       let positionWorkEnabled = false, positionDue = 0, positionDirty = false, positionFlight = null;
       // O(1) state per activated subject, no per-task subscriptions. Presence samples only after an
       // authenticated comparison requested observation. A new server session fences the entire sequence.
@@ -165,13 +165,14 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
         const healthy = durable(); const retainConfirmed = channelConfirmed && declaredHealthy && healthy;
         declaredHealthy = healthy; requestTypes = healthy ? executor.readyCommandTypes() : [];
         const envelope = module.buildProtocolEnvelope('agent.register', { ...executor.registrationPayload(),
+          ...(executor.messageWorkAvailable ? { messageWorkNotifications: 1 } : {}),
           ...(executor.reconcilePositionSkills ? { positionWorkNotifications: 1 } : {}), pricingProfiles:pricingReport(healthy),
           messageId: randomUUID(), durableStateHealthy: healthy, readyCommandTypes: requestTypes }, executor.state().profile, instanceId);
         // Updating the capability catalog is not a new authenticated connection.
         // Initial registration/disconnect/rejection still withdraw authority; health
         // and actual executor capabilities remain part of ready() while ACK is pending.
         registrationEpoch++; observer.begin(envelope.messageId); channelConfirmed = retainConfirmed;
-        if (!channelConfirmed) { positionWorkEnabled = false; positionDue = 0; nativeWorkEnabled = false; registeredAt = null; serviceReadyAt = null; }
+        if (!channelConfirmed) { positionWorkEnabled = false; positionDue = 0; messageWorkEnabled = false; nativeWorkEnabled = false; registeredAt = null; serviceReadyAt = null; }
         if (!send(envelope)) observer.sendFailed(envelope.messageId);
         return true;
       };
@@ -186,6 +187,7 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
       const transport = {
         ready, reportReady: () => admitted && channelConfirmed && !!client.currentSession && socket?.readyState === 1, send, readyCommandTypes: () => ready() ? executor.readyCommandTypes().filter(type => requestTypes.includes(type)) : [], headers: () => client.sessionHeaders(),
         acknowledge: (command, status, version) => client.acknowledge(runtimeAckWireContext(command), status, version, { signal: abort?.signal }), nativeFetch: (url, opts) => client.nativeFetch(url, opts),
+        messageWorkEnabled: () => messageWorkEnabled,
         refreshCapabilities: register
       };
       // Resume can await this subject's durable/native reconciliation. Never let
@@ -261,6 +263,7 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
               channelConfirmed = true; managementSession = session; registeredAt = Date.now(); serviceReadyAt = ready() ? registeredAt : null;
               const positionStartup = !positionWorkEnabled && payload.positionWorkNotifications === 1;
               positionWorkEnabled = payload.positionWorkNotifications === 1;
+              messageWorkEnabled = !!executor.messageWorkAvailable && payload.messageWorkNotifications === 1;
               nativeWorkEnabled = payload.nativeWorkNotifications === 1;
               executor.bindWorkNotifications?.(nativeWorkEnabled ? 1 : null);
               // The first ACK supplies owner scope. If it starts a catalog measurement,
@@ -337,12 +340,16 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
             // This is a lossy scheduling hint, never an executable command or durable ACK.
             if (frame.messageType === 'runtime.work.available') {
               const position = frame.lane === 'POSITION_SKILL';
-              if (frame.notificationVersion !== 1 || (position ? !positionWorkEnabled : frame.lane !== 'NATIVE_CONVERSATION' || !nativeWorkEnabled)
+              const message = frame.lane === 'RESULT_MESSAGE';
+              const enabled = position ? positionWorkEnabled : message ? messageWorkEnabled :
+                frame.lane === 'NATIVE_CONVERSATION' && nativeWorkEnabled;
+              if (frame.notificationVersion !== 1 || !enabled
                   || frame.agentId !== session.canonicalAgentId
                   || ['installationId', 'tenantId', 'clientId', 'hostId', 'runtimeInstanceId', 'sessionGeneration']
                     .some(key => frame[key] !== session[key])) {
                 logger('runtime-frame-rejected', { code: 'RUNTIME_WORK_HINT_INVALID' }); return;
               }
+              if (message) { executor.messageWorkAvailable(); return; }
               if (position) { reconcilePositions(true); return; }
               const receivedAtMs = Date.now();
               if (typeof frame.messageId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(frame.messageId)) {

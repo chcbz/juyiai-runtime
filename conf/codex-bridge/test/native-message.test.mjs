@@ -5,7 +5,7 @@ import {mkdtempSync,rmSync,chmodSync,writeFileSync,readFileSync,existsSync} from
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {once} from 'node:events'
-import {openMessageTools,sendLocalMessage,createMessageDevice,pollNativeMessages} from '../native-message.mjs'
+import {openMessageTools,sendLocalMessage,createMessageDevice,pollNativeMessages,wakeNativeMessages} from '../native-message.mjs'
 import {skillDigest} from '../skill-executor.mjs'
 import {skillConversationHttpScope} from '../../cyf-agent-runtime-v1/lib/runtime-client.mjs'
 const pin={enabled:true,skillInstallationId:'install',skillKey:'message-send',skillVersion:'2.0.0',packageSha256:'a'.repeat(64),manifestSha256:null}
@@ -149,4 +149,23 @@ test('SMTP over verified TLS: pinned sender, one recipient, MIME safety and fina
     assert.ok(!sent.some(line=>line.includes('other@example.org')))
     if(mode==='auth')assert.equal(sent.length,2)
   }
+})
+
+test('message hints coalesce during take; idle, failed and changed sessions recover independently',async t=>{
+  const {config}=await desktop(t),scope={tenantId:'t',ownerJiacn:'o',clientId:'c',agentId:'a'}
+  const file=join(dir(t),'config');writeFileSync(file,JSON.stringify({schemaVersion:1,scope,installations:{},nativeMessage:config}),{mode:0o600})
+  let count=0, enabled=true, fail=false
+  const state={messageDiscoveryReady:true,skillRegistry:{scope,fence:{},declaration:()=>({skills:[pin]})},
+    runtimeTransport:{ready:()=>true,messageWorkEnabled:()=>enabled,nativeFetch:async(url,opts)=>{
+      count++;if(fail)throw Error('offline')
+      return Response.json({protocolVersion:1,requestId:opts.headers['X-Request-Id'],code:'E0',msg:'ok',data:[]})
+    }},profile:{workspaceFileApiOrigin:origin,skillExecutionConfigFile:file}}
+  const drain=async()=>{while(state.nativeMessageFlight)await state.nativeMessageFlight}
+  pollNativeMessages(state);wakeNativeMessages(state);wakeNativeMessages(state);await drain();assert.equal(count,2)
+  pollNativeMessages(state);await drain();assert.equal(count,2)
+  state.messageDiscovery.due=0;pollNativeMessages(state);await drain();assert.equal(count,3)
+  state.skillRegistry.fence={};pollNativeMessages(state);await drain();assert.equal(count,4)
+  fail=true;wakeNativeMessages(state);await drain();assert.equal(count,5)
+  fail=false;pollNativeMessages(state);await drain();assert.equal(count,6)
+  enabled=false;pollNativeMessages(state);await drain();pollNativeMessages(state);await drain();assert.equal(count,8)
 })

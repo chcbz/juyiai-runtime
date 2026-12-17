@@ -175,13 +175,46 @@ export function messageDeviceForState(state,pin) {
     nativeFetch:(url,opts)=>transport.nativeFetch(url,opts)})
 }
 
-// Heartbeat only wakes the owner's scheduled mailbox. Never block session recovery on a desktop process.
-export function pollNativeMessages(state, defer) {
-  if(state.nativeMessageFlight)return
-  const pins=installed(state.skillRegistry)
-  if(pins?.length!==1)return
-  if(defer)return defer(pollNativeMessages)
-  state.nativeMessageFlight=Promise.resolve().then(()=>messageDeviceForState(state,pins[0]).deliver())
-    .then(()=>{state.nativeMessageError=null},()=>{state.nativeMessageError='NATIVE_MESSAGE_UNAVAILABLE'})
-    .finally(()=>{state.nativeMessageFlight=null})
+// A hint carries no ticket. Only the normal authenticated take can claim an order.
+export function wakeNativeMessages(state) {
+  if (!state || state.disposed) return
+  if (state.messageDiscovery) state.messageDiscovery.due = 0
+  if (state.messageDiscoveryReady && !state.processor?.paused && state.runtimeTransport?.ready()) pollNativeMessages(state)
+}
+
+// Use the existing heartbeat for recovery; no additional interval. Scope idle time
+// to the current session and installation, never to an Agent across reconnects.
+export function pollNativeMessages(state, defer, budget = 8) {
+  const pins = installed(state.skillRegistry)
+  if (pins?.length !== 1) { state.messageDiscovery = null; return }
+  const pin = pins[0], transport = state.runtimeTransport, fence = state.skillRegistry.fence
+  const enabled = transport?.messageWorkEnabled?.() === true
+  let inbox = state.messageDiscovery
+  if (!inbox || inbox.transport !== transport || inbox.fence !== fence || inbox.enabled !== enabled ||
+      inbox.installation !== pin.skillInstallationId || inbox.sha !== pin.packageSha256) {
+    inbox = state.messageDiscovery = { transport, fence, enabled, installation:pin.skillInstallationId, sha:pin.packageSha256, due:0 }
+  }
+  if (state.nativeMessageFlight || (enabled && performance.now() < inbox.due)) return
+  if (defer) return defer(pollNativeMessages)
+  const timer = state.discoveryTimers?.get(pollNativeMessages)
+  if (timer) { clearTimeout(timer); state.discoveryTimers.delete(pollNativeMessages) }
+  inbox.due = performance.now() + 90_000
+  let succeeded = false
+  state.nativeMessageFlight = Promise.resolve().then(() => messageDeviceForState(state,pin).deliver())
+    .then(receipt => {
+      state.nativeMessageError = null
+      succeeded = true
+      if (receipt) inbox.due = 0
+    }, () => {
+      state.nativeMessageError = 'NATIVE_MESSAGE_UNAVAILABLE'
+      inbox.due = 0 // retry discovery on the next heartbeat, never replay a send
+    }).finally(() => {
+      state.nativeMessageFlight = null
+      // A hint during a take invalidates the idle deadline. Bound consecutive claims.
+      if (enabled && succeeded && !inbox.due && budget > 1 && state.messageDiscovery === inbox &&
+          state.messageDiscoveryReady && !state.disposed && !state.processor?.paused &&
+          state.runtimeTransport === transport && transport.ready() && state.skillRegistry?.fence === fence) {
+        pollNativeMessages(state, undefined, budget - 1)
+      }
+    })
 }

@@ -685,3 +685,12 @@ Eligible background takes use independent one-shot slots 500 ms apart after stea
 recovery. Pending slots coalesce by lane and are discarded on session change or
 pause. This spreads lock demand, not a guarantee against overlapping slow requests.
 No new periodic scan. Startup, ACK recovery and explicit sends remain immediate.
+
+### Scheduled result message discovery
+
+`agent.register` and its ACK independently negotiate `messageWorkNotifications: 1`.
+After commit the API may send `runtime.work.available` version 1, lane `RESULT_MESSAGE`,
+with the existing subject and session fields only. The hint cannot authorize a send.
+An empty take suppresses discovery for 90 seconds, checked on the existing heartbeat;
+loss near an order deadline can still result in expiry. Unnegotiated sessions retain
+heartbeat discovery. Explicit operations, receipt recovery and video presence are unchanged.
