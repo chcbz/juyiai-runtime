@@ -42,7 +42,7 @@ export async function fixture(t, { count = 3, sameAgentId = false, firstIdentity
 
 // M3 adapter acceptance: exact Wire r1 token-free registration and per-subject
 // lifecycle. Synthetic socket/HTTP only; no server/production claim.
-export async function channelFixture(t, { ackRegistration = true, nativeWorkNotifications = null, workspaceFileWorkNotifications = null, archiveJobDiscovery = null, chatReady = false, types = ['TASK_INVITE'], healthy = true, validateBusiness = false, firstIdentity = {}, hostId = 'stable-host', instanceId = 'boot-fixture', previousGeneration = 6, comparePrepared, measureSkills = false, sessionFailureOnce = null, reconcileSkills = false, modelSync = false } = {}) {
+export async function channelFixture(t, { ackRegistration = true, positionWorkNotifications = null, nativeWorkNotifications = null, workspaceFileWorkNotifications = null, archiveJobDiscovery = null, chatReady = false, types = ['TASK_INVITE'], healthy = true, validateBusiness = false, firstIdentity = {}, hostId = 'stable-host', instanceId = 'boot-fixture', previousGeneration = 6, comparePrepared, measureSkills = false, sessionFailureOnce = null, reconcileSkills = false, modelSync = false } = {}) {
   const { EventEmitter } = await import('node:events');
   const { RuntimeV1Client } = await import('../lib/runtime-client.mjs');
   const f = await fixture(t, { count: 2, firstIdentity }); f.raw.hostId=hostId; if (modelSync) await f.profile(0, {modelSync:{enabled:true}}); const config = await f.config();
@@ -64,6 +64,7 @@ export async function channelFixture(t, { ackRegistration = true, nativeWorkNoti
         messageId: frame.messageId, agentId: frame.agentId, runtimeInstanceId: frame.runtimeInstanceId,
         installationId: frame.installationId, hostId: frame.hostId, sessionGeneration: frame.sessionGeneration,
         status: 'online', durableStateHealthy: frame.durableStateHealthy, readyCommandTypes: frame.readyCommandTypes,
+        ...(positionWorkNotifications === 1 ? { positionWorkNotifications: 1 } : {}),
         ...(nativeWorkNotifications === 1 ? { nativeWorkNotifications: 1 } : {}),
         ...(workspaceFileWorkNotifications === 1 ? { workspaceFileWorkNotifications: 1 } : {}),
         ...(archiveJobDiscovery !== null ? { archiveJobDiscovery } : {}),

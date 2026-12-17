@@ -99,6 +99,7 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
       let admitted = true; let activation = null; let resolveActivated; let rejectActivated; let closed = null;
       let lastPresenceSentAt = null; let lastPresenceAckAt = null; let channelState = 'initializing'; let lastFailure = null;
       let nativeWorkEnabled = false;
+      let positionWorkEnabled = false, positionDue = 0, positionDirty = false, positionFlight = null;
       // O(1) state per activated subject, no per-task subscriptions. Presence samples only after an
       // authenticated comparison requested observation. A new server session fences the entire sequence.
       let profileSequence = 0n, profileSha = null, recheckProfile = null;
@@ -121,6 +122,27 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
       const usable = () => executor.readyCommandTypes().length > 0 || executor.chatReady() || executor.skillManagementReady?.() === true;
       const readyWithHealth = healthy => admitted && channelConfirmed && declaredHealthy && healthy && usable() && socket?.readyState === 1;
       const ready = () => admitted && channelConfirmed && declaredHealthy && readyWithHealth(durable());
+      // A hint only invalidates discovery. The authenticated reconciler owns commands and receipts.
+      const reconcilePositions = (hint = false) => {
+        if (!executor.reconcilePositionSkills || !channelConfirmed) return;
+        if (hint) positionDirty = true;
+        if (positionFlight || !ready() || (positionWorkEnabled && !positionDirty && performance.now() < positionDue)) return;
+        positionDirty = false;
+        const session = client.currentSession;
+        const run = async () => {
+          try {
+            const result = await executor.reconcilePositionSkills();
+            if (session === client.currentSession) positionDue = result?.processed > 0 ? 0 : performance.now() + 300_000;
+          } catch (error) {
+            if (session === client.currentSession) positionDue = 0;
+            if (error.status !== 404) logger('position-skill-reconciliation-deferred', { code: error.code || 'POSITION_UNAVAILABLE' });
+          }
+        };
+        positionFlight = run().finally(() => {
+          positionFlight = null;
+          if (positionDirty) reconcilePositions();
+        });
+      };
       const send = envelope => {
         if (!client.currentSession || socket?.readyState !== 1) return false;
         if (isManagementMessage(envelope)) {
@@ -142,13 +164,14 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
         if (!client.currentSession || socket?.readyState !== 1) return false;
         const healthy = durable(); const retainConfirmed = channelConfirmed && declaredHealthy && healthy;
         declaredHealthy = healthy; requestTypes = healthy ? executor.readyCommandTypes() : [];
-        const envelope = module.buildProtocolEnvelope('agent.register', { ...executor.registrationPayload(),pricingProfiles:pricingReport(healthy),
+        const envelope = module.buildProtocolEnvelope('agent.register', { ...executor.registrationPayload(),
+          ...(executor.reconcilePositionSkills ? { positionWorkNotifications: 1 } : {}), pricingProfiles:pricingReport(healthy),
           messageId: randomUUID(), durableStateHealthy: healthy, readyCommandTypes: requestTypes }, executor.state().profile, instanceId);
         // Updating the capability catalog is not a new authenticated connection.
         // Initial registration/disconnect/rejection still withdraw authority; health
         // and actual executor capabilities remain part of ready() while ACK is pending.
         registrationEpoch++; observer.begin(envelope.messageId); channelConfirmed = retainConfirmed;
-        if (!channelConfirmed) { nativeWorkEnabled = false; registeredAt = null; serviceReadyAt = null; }
+        if (!channelConfirmed) { positionWorkEnabled = false; positionDue = 0; nativeWorkEnabled = false; registeredAt = null; serviceReadyAt = null; }
         if (!send(envelope)) observer.sendFailed(envelope.messageId);
         return true;
       };
@@ -236,12 +259,16 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
                 channelConfirmed = false; managementSession = null; rejectActivated?.(adapterError('RUNTIME_REGISTRATION_READINESS_MISMATCH')); current.close(); return;
               }
               channelConfirmed = true; managementSession = session; registeredAt = Date.now(); serviceReadyAt = ready() ? registeredAt : null;
+              const positionStartup = !positionWorkEnabled && payload.positionWorkNotifications === 1;
+              positionWorkEnabled = payload.positionWorkNotifications === 1;
               nativeWorkEnabled = payload.nativeWorkNotifications === 1;
               executor.bindWorkNotifications?.(nativeWorkEnabled ? 1 : null);
               // The first ACK supplies owner scope. If it starts a catalog measurement,
               // activation waits for the follow-up catalog registration ACK; otherwise the
               // shared host could freeze INITIALIZED while re-registration is in flight.
               const measuring = executor.bindSkillSession?.(skillSessionBinding(payload, session)) === true;
+              if (positionStartup) positionDirty = true;
+              if (positionWorkEnabled && !measuring && positionDirty) reconcilePositions();
               if (models && !measuring && ready()) {
                 models.registered(executor.state().profile.codexModel);
                 void api.heartbeat();
@@ -309,12 +336,14 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
             }
             // This is a lossy scheduling hint, never an executable command or durable ACK.
             if (frame.messageType === 'runtime.work.available') {
-              if (frame.notificationVersion !== 1 || frame.lane !== 'NATIVE_CONVERSATION' || !nativeWorkEnabled
+              const position = frame.lane === 'POSITION_SKILL';
+              if (frame.notificationVersion !== 1 || (position ? !positionWorkEnabled : frame.lane !== 'NATIVE_CONVERSATION' || !nativeWorkEnabled)
                   || frame.agentId !== session.canonicalAgentId
                   || ['installationId', 'tenantId', 'clientId', 'hostId', 'runtimeInstanceId', 'sessionGeneration']
                     .some(key => frame[key] !== session[key])) {
                 logger('runtime-frame-rejected', { code: 'RUNTIME_WORK_HINT_INVALID' }); return;
               }
+              if (position) { reconcilePositions(true); return; }
               const receivedAtMs = Date.now();
               if (typeof frame.messageId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(frame.messageId)) {
                 try { logger('native-work-received', { messageId: frame.messageId, receivedAtMs }); } catch {}
@@ -430,9 +459,7 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
           else if (!declaredHealthy) register();
           if (channelConfirmed) {
             resume(true);
-            void Promise.resolve(executor.reconcilePositionSkills?.()).catch(error => {
-              if (error.status !== 404) logger('position-skill-reconciliation-deferred', { code: error.code || 'POSITION_UNAVAILABLE' });
-            });
+            reconcilePositions();
           }
         },
         close: () => {

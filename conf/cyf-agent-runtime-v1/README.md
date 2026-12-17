@@ -668,3 +668,13 @@ force. Invalid startup configuration still fails validation. Growth wakes
 waiters; shrink never revokes running jobs. `runtime-health.json` reports
 `concurrency` limits, `active`, `computing`, `updatedAt` (epoch milliseconds of
 last effective change), and `rejected` (failed refresh). No new timer or watcher.
+
+### Position skill wakeups
+
+`agent.register` and its correlated `agent.registered` negotiate `positionWorkNotifications: 1`.
+Only after this ACK may `runtime.work.available` version 1 with lane `POSITION_SKILL` wake
+that authenticated subject. The hint carries the existing session fence, not an install
+command or grant. The server targets changed pending installations after transaction commit.
+The client reconciles on connection, coalesces overlapping hints, and checks at the first
+heartbeat after five idle minutes. Errors or work processed retain next-heartbeat discovery.
+Without negotiation the original heartbeat check remains. No extra timer or socket.

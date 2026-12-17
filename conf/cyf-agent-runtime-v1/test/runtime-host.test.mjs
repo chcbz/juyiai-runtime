@@ -2137,3 +2137,23 @@ test('heartbeat hot reloads only the concurrency block, retains last good limits
     f.raw.concurrency = value; await assert.rejects(f.config(), code('RUNTIME_CONCURRENCY_INVALID'));
   }
 });
+
+
+test('negotiated position discovery coalesces hints, fences sessions and skips idle heartbeats', async t => {
+  const c = await channelFixture(t, { reconcileSkills:true, positionWorkNotifications:1 });
+  await c.executors[0].activate(); await c.tick();
+  const socket=c.sockets[0], state=c.states()[0];
+  const registration=socket.sent.find(frame=>frame.messageType==='agent.register');
+  assert.equal(registration.positionWorkNotifications,1);
+  const hint=nativeWorkHint(registration);hint.data.lane='POSITION_SKILL';
+  socket.receive({...hint,data:{...hint.data,agentId:'other'}});
+  socket.receive({...hint,data:{...hint.data,sessionGeneration:'2'}});
+  await c.adapters.heartbeat();await c.tick();assert.deepEqual(state.reconciliation,['positions']);
+  let release;state.positionGate=new Promise(done=>{release=done});
+  socket.receive(hint);socket.receive(hint);socket.receive(hint);await c.tick();
+  assert.equal(state.reconciliation.length,2);
+  state.positionGate=null;release();await c.tick();assert.equal(state.reconciliation.length,3);
+  state.reconcileFailure=true;socket.receive(hint);await c.tick();state.reconcileFailure=false;
+  await c.adapters.heartbeat();await c.tick();assert.equal(state.reconciliation.length,5);
+  assert.deepEqual(state.accepted,[]);assert.equal(state.workHints,undefined);
+});
