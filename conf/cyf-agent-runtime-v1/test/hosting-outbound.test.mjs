@@ -274,3 +274,48 @@ test('transient failure resets idle delay; interrupted command is never consider
   assert.deepEqual(delays, [1000, 2000, 4000, 1000, 1000, 1000, 1000]);
   assert.equal(ctx.worker.state.command.messageId, 'inventory-1');
 });
+
+test('commit hint immediately rechecks, executes only the new authorized command and never waits on ACK', async t => {
+  const abort = new AbortController(); const waits = [];
+  const ctx = await fixture(t, (body, count, options) => {
+    if (count === 1) {
+      assert.equal(options.headers.Prefer, 'wait=15');
+      const empty = response(body.requestId, reply());
+      empty.headers.set('Preference-Applied', 'wait=15');
+      return empty;
+    }
+    assert.deepEqual(waits, []);
+    if (count === 2) return response(body.requestId, reply(inventory()));
+    assert.equal(options.headers.Prefer, undefined);
+    return response(body.requestId, reply(null, body.data.result.messageId));
+  });
+  await ctx.worker.run({ signal: abort.signal, waitFn: async ms => { waits.push(ms); abort.abort(); } });
+  assert.equal(ctx.calls.length, 3);
+  assert.equal(new Set(ctx.calls.map(call => call.body.requestId)).size, 3);
+  assert.equal(ctx.worker.state.result, null);
+});
+
+test('duplicate fast wake hints are paced and shutdown cancels an outstanding wait', async t => {
+  const abort = new AbortController(); const waits = [];
+  const ctx = await fixture(t, (body, count, options) => {
+    if (count === 3) return new Promise((_, reject) => {
+      options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
+      abort.abort();
+    });
+    const empty = response(body.requestId, reply());
+    empty.headers.set('Preference-Applied', 'wait=15');
+    return empty;
+  });
+  await ctx.worker.run({ signal: abort.signal, waitFn: async ms => { waits.push(ms); } });
+  assert.deepEqual(waits, [1000]); assert.equal(ctx.calls.length, 3); assert.equal(ctx.worker.active, false);
+});
+
+test('wait transport timeout retries, then fresh authorization rejection stops the worker', async t => {
+  const ctx = await fixture(t, (body, count) => {
+    if (count === 1) throw new DOMException('transport timeout', 'TimeoutError');
+    return response(body.requestId, null, 403, 'FORBIDDEN');
+  });
+  const waits = [];
+  await assert.rejects(ctx.worker.run({ signal: new AbortController().signal, waitFn: async ms => waits.push(ms) }), hasCode('FORBIDDEN'));
+  assert.deepEqual(waits, [1000]); assert.equal(ctx.calls.length, 2);
+});

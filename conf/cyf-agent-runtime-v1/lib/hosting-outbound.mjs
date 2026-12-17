@@ -12,6 +12,7 @@ import { acquireRuntimeOwnership } from './runtime-host.mjs';
 import { stableJson } from './manifest.mjs';
 
 export const HOSTING_EXCHANGE_PATH = '/agent/runtime/v1/hosting/exchanges';
+const WAIT_PREFERENCE = 'wait=15';
 const subjectFields = ['tenantId', 'clientId', 'ownerJiacn', 'canonicalAgentId'];
 const tokenPattern = /^rth1_[0-9a-f]{64}$/;
 const fail = code => { throw hostingError(code); };
@@ -96,7 +97,7 @@ export class HostingOutbound {
     await this.persist({ ...this.state, result });
   }
 
-  async exchange(signal) {
+  async exchange(signal, allowWait = false) {
     if (this.active) fail('HOSTING_OUTBOUND_BUSY');
     if (!this.release || !this.state || !this.control.release || this.control.closing
         || !this.control.host.releaseHost || this.control.host.stopping) fail('HOSTING_OUTBOUND_OWNERSHIP_REQUIRED');
@@ -104,9 +105,12 @@ export class HostingOutbound {
     try {
       if (signal?.aborted) throw signal.reason || new DOMException('Aborted', 'AbortError');
       const requestId = randomUUID();
+      const preferWait = allowWait && this.state.command === null && this.state.result === null;
       const response = await this.fetchFn(`${this.origin}${HOSTING_EXCHANGE_PATH}`, {
-        method: 'POST', redirect: 'error', signal,
+        method: 'POST', redirect: 'error',
+        signal: preferWait ? AbortSignal.any([signal, AbortSignal.timeout(25000)]) : signal,
         headers: { 'Content-Type': 'application/json', 'X-Request-Id': requestId,
+          ...(preferWait ? { Prefer: WAIT_PREFERENCE } : {}),
           Authorization: `RuntimeHosting ${this.credential.token}` },
         body: JSON.stringify(encodeHttpRequest({ authorizationId: this.identity.authorizationId,
           hostId: this.identity.hostId, runtimeInstanceId: this.control.host.instanceId, result: this.state.result }, requestId))
@@ -135,7 +139,9 @@ export class HostingOutbound {
       if (pending && !acknowledged) return; // Never drop an unconfirmed result on an empty poll.
       // Only a validated empty response against a clean journal is idle. An ACK
       // still needs a durable clear, even if it delivered no next command.
-      if (!pending && reply.command === null) return 'idle';
+      if (!pending && reply.command === null) {
+        return preferWait && response.headers.get('preference-applied') === WAIT_PREFERENCE ? 'recheck' : 'idle';
+      }
       await this.persist({ ...this.state, command: reply.command, result: null });
       await this.executePending();
     } finally { this.active = false; }
@@ -147,18 +153,26 @@ export class HostingOutbound {
     // Bound the extra discovery delay, without speeding up slower configurations.
     const idleLimitMs = Math.max(pollIntervalMs, 5000);
     let delayMs = pollIntervalMs;
+    let previousFastWake = false;
     while (!signal.aborted) {
       const previousResult = this.state?.result;
       let outcome;
-      try { outcome = await this.exchange(signal); }
+      const started = performance.now();
+      try { outcome = await this.exchange(signal, pollIntervalMs <= 15000); }
       catch (cause) {
         if (signal.aborted) return;
-        const category = classifyRuntimeError(cause).kind;
+        const category = cause?.name === 'TimeoutError' ? 'transient-network' : classifyRuntimeError(cause).kind;
         if (!['transient-network', 'transient-http'].includes(category)) throw cause;
         // No message, URL, token, command content or raw exception in diagnostics.
         this.logger('hosting-outbound-retry', { category });
       }
       if (outcome !== 'idle') delayMs = pollIntervalMs;
+      // A wakeup is not a command. Re-authenticate immediately, but guard
+      // against a proxy erroneously echoing the preference on every reply.
+      const fastWake = outcome === 'recheck' && performance.now() - started < pollIntervalMs;
+      const throttle = fastWake && previousFastWake;
+      previousFastWake = fastWake;
+      if (outcome === 'recheck' && !throttle) continue;
       // Send a newly persisted receipt immediately. An unchanged receipt (lost
       // ACK or duplicate command) must still wait, never spin on the server.
       if (this.state?.result && this.state.result !== previousResult) continue;
