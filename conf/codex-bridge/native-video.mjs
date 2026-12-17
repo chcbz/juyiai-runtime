@@ -90,8 +90,9 @@ async function run(state) {
   const adapter=(verb,args)=>local(socket,verb,args,AbortSignal.timeout(Math.max(1,Math.min(args.deadline-Date.now(),verb==='lookup'?130000:900000))))
   await videoStep({selection,until,current,adapter,post})
 }
-export function pollNativeVideos(state) {
+export function pollNativeVideos(state, defer) {
   if(state.nativeVideoFlight || installed(state.skillRegistry).length!==2)return
+  if(defer)return defer(pollNativeVideos)
   state.nativeVideoFlight=Promise.resolve().then(()=>run(state))
     .then(()=>{state.nativeVideoError=null},()=>{state.nativeVideoError='NATIVE_VIDEO_UNAVAILABLE'})
     .finally(()=>{state.nativeVideoFlight=null})

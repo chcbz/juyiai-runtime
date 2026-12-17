@@ -678,3 +678,10 @@ command or grant. The server targets changed pending installations after transac
 The client reconciles on connection, coalesces overlapping hints, and checks at the first
 heartbeat after five idle minutes. Errors or work processed retain next-heartbeat discovery.
 Without negotiation the original heartbeat check remains. No extra timer or socket.
+
+### Steady result discovery
+
+Eligible background takes use independent one-shot slots 500 ms apart after steady
+recovery. Pending slots coalesce by lane and are discarded on session change or
+pause. This spreads lock demand, not a guarantee against overlapping slow requests.
+No new periodic scan. Startup, ACK recovery and explicit sends remain immediate.

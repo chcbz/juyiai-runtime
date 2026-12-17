@@ -5428,11 +5428,39 @@ export const runManagedCommand = async ({
 // Recovery reads current native pending records independently.
 export const stopNativeConversationPoller = state => {
   if (!state) return
+  cancelDiscovery(state)
   hostSkillSlots.waiters.delete(state.conversationNativeWakeup?.slotWake)
   state.conversationNativeWakeup?.stop()
   state.conversationNativeWakeup = null
   clearInterval(state.conversationNativePollTimer)
   state.conversationNativePollTimer = null
+}
+// Spread only eligible background takes. A slow external action must not hold
+// the next lane, session recovery, or the shared heartbeat loop.
+function cancelDiscovery(state) {
+  for (const timer of state.discoveryTimers?.values() ?? []) clearTimeout(timer)
+  state.discoveryTimers = null
+}
+export function staggerDiscovery(state, schedule = setTimeout) {
+  const { runtimeTransport, skillRegistry } = state
+  const fence = skillRegistry?.fence
+  let slot = 0
+  return poll => {
+    const delay = ++slot * 500
+    const timers = state.discoveryTimers ??= new Map()
+    if (timers.has(poll)) return
+    const timer = schedule(() => {
+      if (state.discoveryTimers !== timers || timers.get(poll) !== timer) return
+      timers.delete(poll)
+      try {
+        if (state.disposed || state.processor.paused || !fence || state.skillRegistry !== skillRegistry ||
+            skillRegistry.fence !== fence || state.runtimeTransport !== runtimeTransport || !runtimeTransport?.ready()) return
+        poll(state) // re-check installed pins and single flight at dispatch
+      } catch { console.warn('Native background discovery deferred until next heartbeat') }
+    }, delay)
+    timer.unref()
+    timers.set(poll, timer)
+  }
 }
 // Ordinary presence retries outstanding work without resetting stable native discovery.
 export async function serviceRuntimeRecovery(state, profile, apiOrigin, sendReport, heartbeat) {
@@ -5452,8 +5480,12 @@ export async function serviceRuntimeRecovery(state, profile, apiOrigin, sendRepo
     startBoundedSkillResultReplay({ manager: state.skillInstallManager, replayToken: skillReplayToken,
       isStable: () => state.runtimeTransport?.reportReady() && state.skillInstallManager.session === skillReplayToken })
   }
-  if (confirmed && !processor.paused) pollNativeMessages(state)
-  if (confirmed && !processor.paused) pollNativeVideos(state)
+  if (!steady || !confirmed || processor.paused) cancelDiscovery(state)
+  if (confirmed && !processor.paused) {
+    const defer = steady ? staggerDiscovery(state) : undefined
+    pollNativeMessages(state, defer)
+    pollNativeVideos(state, defer)
+  }
   if (!steady && state.runtimeTransport.ready()) {
     startNativeConversationPoller(profile, state)
     // New executions use the protocol5 native conversation poll, never an image lane.
@@ -6628,7 +6660,7 @@ export const createRuntimeExecutionHost = ({ agents, runtimeInstanceId, apiOrigi
         suspendAdmission: () => { const state = entry.state; state.skillRegistry?.setSession(null); state.skillInstallManager?.bindSession(null); state.processor.pause(); stopNativeConversationPoller(state) },
         disconnected: () => { measuredCostProfiles = installedCostProfiles(); const state = entry.state; state.skillRegistry?.setSession(null); state.skillInstallManager?.bindSession(null); state.e05CommandAbort?.abort(); state.processor.pause(); state.ws = null; stopNativeConversationPoller(state); state.workspaceFileRuntimeAuthHeader = '' },
         ready: () => Boolean(!entry.closed && entry.state && !entry.state.disposed && !entry.state.processor.failClosedError && entry.state.runtimeTransport?.ready?.()),
-        pause: async () => { entry.state?.e05CommandAbort?.abort(); entry.state?.processor.pause(); if (entry.state) { entry.state.skillRegistry?.setSession(null); entry.state.skillInstallManager?.bindSession(null); entry.state.runtimeTransport = null; entry.state.workspaceFileRuntimeAuthHeader = '' } },
+        pause: async () => { if (entry.state) cancelDiscovery(entry.state); entry.state?.e05CommandAbort?.abort(); entry.state?.processor.pause(); if (entry.state) { entry.state.skillRegistry?.setSession(null); entry.state.skillInstallManager?.bindSession(null); entry.state.runtimeTransport = null; entry.state.workspaceFileRuntimeAuthHeader = '' } },
         close: () => closeEntry(entry),
         // This read-only structure exposes state only to the trusted adapter, not
         // to the UI, logs, profile file or engine environment.

@@ -4775,3 +4775,19 @@ test('steady presence leaves native poller in place; outstanding ACK and cleanup
   empty = false; await tick(); await tick(); empty = true; processor.runtimeCleanupFailure = 'unconfirmed'; await tick()
   assert.deepEqual(calls, ['ack','ack','ack']); assert.equal(state.conversationNativeWakeup, loop)
 })
+
+
+test('background probes are coalesced, independent and fenced across pause and session replacement', async () => {
+  const { staggerDiscovery } = await import('../agent-client.mjs')
+  const state = { processor: { paused: false }, skillRegistry: { fence: {} }, runtimeTransport: { ready: () => true } }
+  const ticks = [], calls = []
+  const arm = () => staggerDiscovery(state, (fn, ms) => { ticks.push({fn, ms}); return { unref() {} } })
+  const slow = () => { calls.push(1); return new Promise(() => {}) }, fast = () => calls.push(2)
+  const defer = arm(); defer(slow); defer(fast); arm()(slow)
+  assert.deepEqual(ticks.map(t => t.ms), [500, 1000]); assert.deepEqual(calls, [])
+  ticks[0].fn(); ticks[1].fn(); ticks[1].fn(); assert.deepEqual(calls, [1,2])
+  arm()(fast); state.skillRegistry.fence = {}; ticks[2].fn()
+  arm()(fast); state.processor.paused = true; ticks[3].fn(); state.processor.paused = false
+  arm()(fast); stopNativeConversationPoller(state); ticks[4].fn()
+  assert.deepEqual(calls, [1,2])
+})

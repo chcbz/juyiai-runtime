@@ -176,10 +176,11 @@ export function messageDeviceForState(state,pin) {
 }
 
 // Heartbeat only wakes the owner's scheduled mailbox. Never block session recovery on a desktop process.
-export function pollNativeMessages(state) {
+export function pollNativeMessages(state, defer) {
   if(state.nativeMessageFlight)return
   const pins=installed(state.skillRegistry)
   if(pins?.length!==1)return
+  if(defer)return defer(pollNativeMessages)
   state.nativeMessageFlight=Promise.resolve().then(()=>messageDeviceForState(state,pins[0]).deliver())
     .then(()=>{state.nativeMessageError=null},()=>{state.nativeMessageError='NATIVE_MESSAGE_UNAVAILABLE'})
     .finally(()=>{state.nativeMessageFlight=null})
