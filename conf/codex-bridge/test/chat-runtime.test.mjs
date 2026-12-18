@@ -395,6 +395,19 @@ test('durable wire rejects numeric Long tokens, context drift, and non-canonical
   assert.throws(() => validateChatDispatch({ ...wire, contextSnapshot: { ...wire.contextSnapshot, contextHash: 'sha256:' + '0'.repeat(64) } }), /CONTEXT_HASH_MISMATCH/)
 })
 
+test('durable chat preserves proposal v1 without changing nested revision or envelope checks', () => {
+  const wire = apiWire()
+  wire.proposalVersion = wire.payload.proposalVersion = 1
+  for (const source of [wire, JSON.stringify(wire)]) {
+    assert.equal(normalizeInboundMessage(source).proposalVersion, 1)
+  }
+  const nested = structuredClone(wire)
+  nested.payload.unrelated = { proposalVersion: 1 }
+  assert.throws(() => normalizeInboundMessage(JSON.stringify(nested)), { code: 'INVALID_LONG_WIRE_TYPE' })
+  wire.payload.proposalVersion = '1'
+  assert.throws(() => normalizeInboundMessage(wire), { code: 'ENVELOPE_FIELD_CONFLICT' })
+})
+
 test('durable wire preserves negotiated capability declaration types without weakening Long scope', () => {
   const wire = apiWire()
   const capability = { decision: 'ALLOW', profile: 'CHAT', capabilityContractVersion: 1,

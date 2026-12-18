@@ -151,7 +151,7 @@ const RESERVED_FIELDS = [
   'installationId', 'tenantId', 'clientId', 'canonicalAgentId', 'hostId', 'sessionGeneration', 'payloadReference', 'runtimeCommand',
   'correlationId', 'causationId', 'conversationId', 'taskId', 'workItemId',
   'issuedAt', 'sentAt', 'timestamp', 'expiresAt', 'attempt', 'turnId', 'dispatchId', 'conversationGeneration',
-  'requestRevision', 'route', 'content', 'contextSnapshotId', 'contextHash', 'contextSnapshot', 'sourceVector', 'factsManifest',
+  'requestRevision', 'proposalVersion', 'route', 'content', 'contextSnapshotId', 'contextHash', 'contextSnapshot', 'sourceVector', 'factsManifest',
   'dispatchAckType', 'ackRequired', 'deliverySemantics', 'dedupeKey', 'deltaSeq'
 ]
 const INBOUND_CONTROL_TYPES = new Set([
@@ -290,6 +290,9 @@ const semanticLongPath = (path, parent = null) => {
   const normalized = path[0] === 'payload' ? path.slice(1) : path
   if (normalized.includes('metadata')) return false // API metadata is non-authoritative DATA and may retain legacy JSON numbers.
   const field = normalized.at(-1)
+  // Proposal negotiation uses a JSON schema integer, not a persisted revision.
+  // Only v1 opts in; nested version counters still follow the Long wire contract.
+  if (normalized.length === 1 && field === 'proposalVersion' && parent?.proposalVersion === 1) return false
   // Negotiated runtime declaration fields are not durable SQL Longs: runtimeVersion
   // is an opaque identifier and capabilityContractVersion is a JSON schema integer.
   if (normalized.length === 2 && normalized[0] === 'targetCapability' &&
