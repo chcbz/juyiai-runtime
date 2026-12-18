@@ -564,7 +564,7 @@ test('early-purpose instruction is bound into typed thread identity with supplie
   assert.match(instructions, /Emit the top-level kind field before text/)
   // Validate actual production key construction, not an independently invented digest fixture.
   const source = readFileSync(new URL('../agent-client.mjs', import.meta.url), 'utf8')
-  assert.match(source, /typedContractBinding = typedRequest \? \{[^\n]*developerInstructions \}/)
+  assert.match(source, /typedContractBinding = typedRequest \|\| extension \? \{[^\n]*developerInstructions \}/)
   assert.equal(store.values.size, 1)
 })
 
@@ -771,4 +771,40 @@ for (const measured of [false,true]) test(`managed text discussion drives real i
   assert.deepEqual(secondResponse.observation.measuredQuantities?.tokens,{INPUT:'12',CACHED_INPUT:'0',OUTPUT:'3'})
   assert.equal(read(resolve(dir(),'usage-capture-finalized.json')).closeState,expectedClose)
   assert.equal(runtime.conversationOwners.size,0);assert.ok(observations.every(x=>x.hasPrewrite&&!x.hasCaptureField&&x.keyMatched))
+})
+
+for (const scope of ['private', 'bounty']) test(`${scope} proposes only in an ordinary answer, in the existing turn`, async () => {
+  const message = mutateTypedMessage((m, facts) => {
+    m.proposalVersion = 1; m.conversationScopeType = scope; m.content = '八点半吧'
+    facts.conversation.scopeType = scope; facts.participantAgentIds = [m.targetAgentId]
+    if (scope === 'private') { delete facts.typedDeliberation; m.taskId = null; facts.task = null }
+  })
+  const proposal = { kind: 'COMMISSION_CREATE', unit: 'DAYS', day: 0, time: '08:30', instruction: '整理行业新闻' }
+  const outcome = scope === 'private' ? { kind: 'ANSWER', text: '请核对安排。' } : fixture.outcomes[0]
+  const frames = []; let turns = 0
+  const adapter = { readback: measuredReadback(), startOrResumeThread: async () => ({ threadId: 't' }),
+    runTurn: async options => {
+      turns++; assert.ok(options.policy.outputSchema.required.includes('proposal'))
+      options.onAccepted({ threadId: 't', turnId: 'a' })
+      const content = JSON.stringify({ ...outcome, proposal })
+      options.onDelta({ content }); return { content, threadId: 't', turnId: 'a' }
+    } }
+  await runFastChat(profile, message, { adapter, bindingStore: bindingStore(), chatWorkdir: '/chat', sendProtocolFn: (type, payload) => frames.push(payload) })
+  assert.equal(turns, 1); assert.deepEqual(frames.at(-1).conversationProposal, proposal)
+  assert.deepEqual(JSON.parse(JSON.stringify(frames.at(-1))).interactionOutcome, scope === 'private' ? undefined : outcome)
+  assert.ok(frames.every(frame => frame.content === outcome.text))
+})
+
+test('no candidate in clarifications, actions, unauthorized edits, mixed versions or malformed suggestions', async () => {
+  const { splitProposal, proposalContract } = await import('../juyiting-typed-outcome.mjs')
+  const proposal = { kind: 'COMMISSION_CREATE', unit: 'WEEKS', day: 2, time: '08:30', instruction: '整理简报' }
+  assert.equal(proposalContract(plainMessage(), null), null)
+  assert.equal(proposalContract({ ...typedMessage(), proposalVersion: 1 }, buildActionOutcomeContract(fixture.dispatchFacts)), null)
+  for (const kind of ['CLARIFY', 'ACTION_REQUEST', 'SUBMISSION_REQUEST', 'REVISION_REQUEST']) {
+    assert.equal(splitProposal(JSON.stringify({ kind, text: '答复', proposal }), { taskId: '1' }, true).proposal, undefined)
+  }
+  for (const p of [{ ...proposal, priceWen: 1 }, { ...proposal, day: 8 }, { ...proposal, time: '25:30' },
+    { kind: 'COMMISSION_RESCHEDULE', unit: 'KEEP', day: 0, time: '08:30', instruction: '' }]) {
+    assert.equal(splitProposal(JSON.stringify({ kind: 'ANSWER', text: '答复', proposal: p }), {}, true).proposal, undefined)
+  }
 })

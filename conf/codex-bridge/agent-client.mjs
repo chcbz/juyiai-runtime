@@ -87,7 +87,7 @@ import {
 } from './app-server-adapter.mjs'
 import { buildActionOutcomeContract, resolveActionChatRequest, validateActionOutcome } from './juyiting-action-outcome.mjs'
 import {
-  TYPED_DELIBERATION_INSTRUCTIONS, TYPED_DELIBERATION_OUTPUT_SCHEMA,
+  proposalContract, splitProposal, TYPED_DELIBERATION_INSTRUCTIONS, TYPED_DELIBERATION_OUTPUT_SCHEMA,
   buildTypedDeliberationDeclaration, resolveTypedDeliberationRequest, typedDeliberationAdapterReady, validateTypedInteractionOutcome
 } from './juyiting-typed-outcome.mjs'
 import { TypedUserReplyStreamDecoder } from './juyiting-typed-outcome-stream.mjs'
@@ -4782,8 +4782,9 @@ export const runFastChat = async (profile, message, {
   const materials = resolveChatMaterials(profile, message)
   if (materials && (!typedRequest || typeof controls.markPrepared !== 'function' || typeof controls.markFinalPrepared !== 'function')) throw new AgentProtocolError('MATERIALS_DURABILITY_REQUIRED', 'Materials CHAT requires a frozen action-v5 turn and durable inbox')
   const actionContract = actionRequest ? buildActionOutcomeContract(actionRequest, message.contextSnapshot?.facts?.reviewBasis ?? null, message.contextSnapshot?.facts?.typedDeliberationAdmission?.deliveryParent ?? null, message.contextSnapshot?.facts?.typedDeliberationAdmission?.deliveryTargets ?? []) : null
-  const outputSchema = actionContract ? actionContract.outputSchema : TYPED_DELIBERATION_OUTPUT_SCHEMA
-  const outcomeInstructions = actionContract ? actionContract.instructions : TYPED_DELIBERATION_INSTRUCTIONS
+  const extension = (actionContract || typedDeliberationAdapterReady(profile, adapter)) && proposalContract(message, actionContract)
+  const outputSchema = extension?.outputSchema ?? (actionContract ? actionContract.outputSchema : TYPED_DELIBERATION_OUTPUT_SCHEMA)
+  const outcomeInstructions = extension?.instructions ?? (actionContract ? actionContract.instructions : TYPED_DELIBERATION_INSTRUCTIONS)
   if (profile.chatEngine !== 'app-server') {
     throw new AgentProtocolError('FAST_CHAT_ENGINE_UNSUPPORTED', 'Modern durable CHAT requires app-server; legacy workspace execution is forbidden')
   }
@@ -4828,12 +4829,12 @@ export const runFastChat = async (profile, message, {
     }
     if (!chatWorkdir) throw new AgentProtocolError('FAST_CHAT_WORKDIR_REQUIRED', 'Modern durable CHAT requires the dedicated empty CHAT workdir')
     const envelope = buildContextEnvelope(message); const metrics = timing(); const readbackSummary = appServerReadbackSummary(selectedAdapter)
-    const developerInstructions = (typedRequest ? `${FAST_CHAT_INSTRUCTIONS}\n${outcomeInstructions}\nEmit the top-level kind field before text so user-facing replies can stream without exposing internal action instructions.` : FAST_CHAT_INSTRUCTIONS)
+    const developerInstructions = (typedRequest || extension ? `${FAST_CHAT_INSTRUCTIONS}\n${outcomeInstructions}\nEmit the top-level kind field before text so user-facing replies can stream without exposing internal action instructions.` : FAST_CHAT_INSTRUCTIONS)
       + (conversationToolSession ? `\n${conversationToolSession.instructions}` : '')
       + (selectedAdapter.chatFileTools ? `\n${CHAT_FILE_TOOL_INSTRUCTIONS}` : '')
     // Business facts and outputSchema belong to this turn (and final validation),
     // not the persistent thread. Keep actual developer instructions in its identity.
-    const typedContractBinding = typedRequest ? { developerInstructions } : null
+    const typedContractBinding = typedRequest || extension ? { developerInstructions } : null
     // CHAT consumes the authorized envelope, not ancestor host maintenance docs.
     // Bind this policy to thread identity so old injected instructions cannot survive resume.
     const chatThreadConfig = { network: false, project_doc_max_bytes: 0 }
@@ -4847,13 +4848,13 @@ export const runFastChat = async (profile, message, {
       configDigest: (conversationState.memoryConfigDigest || conversationState.configDigest)
     } : { initialize: selectedAdapter.readback?.initialize || {}, measuredSchema }
     const baseEnginePolicyHash = enginePolicyHash
-      ? (typedRequest ? canonicalSha256({ base: enginePolicyHash, typedContractBinding }) : enginePolicyHash)
-      : canonicalSha256({ engine: 'app-server', ...engineIdentity, accountType: readbackSummary.accountType, ...(typedRequest ? { typedContractBinding } : {}) })
+      ? (typedContractBinding ? canonicalSha256({ base: enginePolicyHash, typedContractBinding }) : enginePolicyHash)
+      : canonicalSha256({ engine: 'app-server', ...engineIdentity, accountType: readbackSummary.accountType, ...(typedContractBinding ? { typedContractBinding } : {}) })
     const effectiveEnginePolicyHash = canonicalSha256({ base: baseEnginePolicyHash, chatThreadConfig })
     const effectiveToolPolicyHash = conversationToolSession ? canonicalSha256({ catalog: conversationToolSession.catalog }) : materials && !conversationState ? canonicalSha256({ profile: materialsRuntime.contractReadback, conversationKey }) : toolPolicyHash || canonicalSha256({ policy: 'read-only-constrained', network: false, approval: 'never', tools: selectedAdapter.readback?.tools || {} })
     const effectiveInstructionSourceHash = instructionSourceHash
-      ? (typedRequest ? canonicalSha256({ base: instructionSourceHash, typedContractBinding }) : instructionSourceHash)
-      : canonicalSha256({ source: 'runtime-static', instructions: developerInstructions, ...(typedRequest ? { typedContractBinding } : {}) })
+      ? (typedContractBinding ? canonicalSha256({ base: instructionSourceHash, typedContractBinding }) : instructionSourceHash)
+      : canonicalSha256({ source: 'runtime-static', instructions: developerInstructions, ...(typedContractBinding ? { typedContractBinding } : {}) })
     const effectiveModelConfigHash = modelConfigHash || canonicalSha256({ ...(profile.modelRevision ? { revision:profile.modelRevision } : {}), model: profile.chatModel || profile.codexModel || 'default', effort: profile.chatReasoningEffort || '', ...(conversationState ? { configDigest: (conversationState.memoryConfigDigest || conversationState.configDigest) } : { config: selectedAdapter.readback?.config || {} }) })
     const key = buildThreadKey({ tenantId: message.tenantId, clientId: message.clientId, ownerJiacn: message.ownerJiacn, profileId: profile.profileId, agentId: profile.agentId, conversationId: message.conversationId, mode: 'CHAT', workspaceScopeHash: 'none', cwd: chatWorkdir, enginePolicyHash: effectiveEnginePolicyHash, toolPolicyHash: effectiveToolPolicyHash, instructionSourceHash: effectiveInstructionSourceHash, modelConfigHash: effectiveModelConfigHash, conversationGeneration: String(message.conversationGeneration), taskAuthorityDigest: chatTaskAuthorityDigest(message) })
     metrics.queueAt = Date.now()
@@ -4871,7 +4872,7 @@ export const runFastChat = async (profile, message, {
       conversationKey, threadKey: key, engineThreadId: binding.threadId })
     metrics.engineStartAt = Date.now()
     let acceptedTurn = null; let typedStreamError = null; let nativeDeltaObserved = false
-    const decoder = typedRequest ? new TypedUserReplyStreamDecoder() : null
+    const decoder = typedRequest || extension ? new TypedUserReplyStreamDecoder() : null
     const recordRecovery = reason => (materials || warmOpened || discussion)
       ? bindingStore?.put(key, { ...binding, state: 'RECOVERY_REQUIRED', recoveryReason: reason, recoveryMessageId: message.messageId, updatedAt: Date.now() })
       : bindingStore?.markRecovery(key, reason)
@@ -4880,7 +4881,7 @@ export const runFastChat = async (profile, message, {
       turnAttempted = true
       const result = await selectedAdapter.runTurn({
         threadId: binding.threadId, clientUserMessageId: message.messageId, input: preparedMaterials ? [{ type: 'text', text: JSON.stringify(envelope) }, ...preparedMaterials.nativeInputs] : JSON.stringify(envelope),
-        policy: { cwd: chatWorkdir, model: profile.chatModel || profile.codexModel, effort: profile.chatReasoningEffort, ...(typedRequest ? { outputSchema } : {}) },
+        policy: { cwd: chatWorkdir, model: profile.chatModel || profile.codexModel, effort: profile.chatReasoningEffort, ...(typedRequest || extension ? { outputSchema } : {}) },
         onAccepted: accepted => { acceptedTurn = accepted; controls.markRunning(() => selectedAdapter.interrupt(accepted.threadId, accepted.turnId), accepted) },
         onDelta: event => {
           if (!event.content || controls.isCancelled() || typedStreamError) return
@@ -4903,8 +4904,9 @@ export const runFastChat = async (profile, message, {
       if ((materials || deliveryPlan) && (result.finishReason !== 'completed' || result.threadId !== binding.threadId || !result.turnId || (acceptedTurn?.turnId && acceptedTurn.turnId !== result.turnId))) throw new AgentProtocolError(materials ? 'MATERIALS_NATIVE_RESULT_UNKNOWN' : 'TURN_ACCEPTANCE_UNKNOWN', 'No exact completed native turn readback')
       if (controls.isCancelled()) return { status: 'cancelled', turnId: result.turnId, routeUsed: 'CHAT_FAST', metrics }
       metrics.finalAt = Date.now()
+      const reply = splitProposal(result.content, message, extension)
       if (typedRequest) {
-        const outcome = actionRequest ? validateActionOutcome(result.content, typedRequest, message.contextSnapshot?.facts?.typedDeliberationAdmission?.deliveryParent ?? null, message.contextSnapshot?.facts?.typedDeliberationAdmission?.deliveryTargets ?? [], message.contextSnapshot?.facts?.reviewBasis ?? null) : validateTypedInteractionOutcome(result.content, typedRequest)
+        const outcome = actionRequest ? validateActionOutcome(reply.outcome, typedRequest, message.contextSnapshot?.facts?.typedDeliberationAdmission?.deliveryParent ?? null, message.contextSnapshot?.facts?.typedDeliberationAdmission?.deliveryTargets ?? [], message.contextSnapshot?.facts?.reviewBasis ?? null) : validateTypedInteractionOutcome(result.content, typedRequest)
         const suffix = decoder.finish(outcome.text, outcome.kind)
         if (suffix && nativeDeltaObserved) { metrics.firstEventAt ||= Date.now(); sendChatDelta(profile, message, suffix, { routeUsed: 'CHAT_FAST', productPolicy: 'read-only-constrained', streamOutcomeKind: decoder.kind }, sendProtocolFn) }
         if (materials) {
@@ -4916,13 +4918,18 @@ export const runFastChat = async (profile, message, {
             sendFinal: (p, m, content, extra) => sendChatFinal(p, m, content, extra, sendProtocolFn) })
         }
         if (typeof controls.markFinalPrepared !== 'function' || typeof controls.markFinalPublication !== 'function') throw new AgentProtocolError('CHAT_FINAL_DURABILITY_REQUIRED', 'Durable action CHAT final storage required')
-        const finalPrepared = buildActionChatFinal({ message, outcome, engineThreadId: result.threadId, engineTurnId: result.turnId, threadKey: key })
+        const finalPrepared = buildActionChatFinal({ message, outcome, proposal: reply.proposal, engineThreadId: result.threadId, engineTurnId: result.turnId, threadKey: key })
         await controls.markFinalPrepared(finalPrepared)
         return recoverActionChat(profile, message, { finalPrepared }, { controls,
           sendFinal: (p, m, content, extra) => sendChatFinal(p, m, content, extra, sendProtocolFn) })
       } else {
         const contextReceipt = completedContextReceipt(message, result.threadId, result.turnId)
-        sendChatFinal(profile, message, result.content, { ...(contextReceipt ? { contextReceipt } : {}), status: 'completed', routeUsed: 'CHAT_FAST', productPolicy: 'read-only-constrained', threadGeneration: key, resourceReadback: readbackSummary }, sendProtocolFn)
+        const text = extension ? reply.outcome.text : result.content
+        if (extension) {
+          const suffix = decoder.finish(text, reply.outcome.kind)
+          if (suffix && nativeDeltaObserved) sendChatDelta(profile, message, suffix, { routeUsed: 'CHAT_FAST', productPolicy: 'read-only-constrained' }, sendProtocolFn)
+        }
+        sendChatFinal(profile, message, text, { ...(reply.proposal ? { conversationProposal: reply.proposal } : {}), ...(contextReceipt ? { contextReceipt } : {}), status: 'completed', routeUsed: 'CHAT_FAST', productPolicy: 'read-only-constrained', threadGeneration: key, resourceReadback: readbackSummary }, sendProtocolFn)
       }
       metrics.publishAt = Date.now(); bindingStore?.put(key, { ...binding, state: 'IDLE', lastAppliedContextHash: message.contextSnapshot.contextHash, updatedAt: Date.now() })
       return { status: 'completed', turnId: result.turnId, threadKey: key, routeUsed: 'CHAT_FAST', metrics }
@@ -4983,7 +4990,8 @@ export const recoverActionChat = async (profile, message, record, {
   if (readback.terminalStatus !== 'completed') throw new AgentProtocolError('CHAT_RECOVERY_TURN_INVALID', 'Readback is not a completed turn')
   const messages = (readback.turn?.items || []).filter(item => ['agentMessage', 'agent_message'].includes(item.type) && typeof item.text === 'string')
   if (messages.length !== 1) throw new AgentProtocolError('CHAT_RECOVERY_FINAL_INVALID', 'One exact native final required')
-  const finalPrepared = buildActionChatFinal({ message, outcome: validateOutcome(messages[0].text), engineThreadId, engineTurnId: turnId, threadKey: preparation.threadKey })
+  const reply = splitProposal(messages[0].text, message, proposalContract(message, buildActionOutcomeContract(facts)))
+  const finalPrepared = buildActionChatFinal({ message, outcome: validateOutcome(reply.outcome), proposal: reply.proposal, engineThreadId, engineTurnId: turnId, threadKey: preparation.threadKey })
   await controls.markFinalPrepared(finalPrepared)
   return publish(finalPrepared)
 }
