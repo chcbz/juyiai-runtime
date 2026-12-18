@@ -2173,20 +2173,16 @@ for (const version of [null, 1]) test(`result message negotiation ${version} fen
   assert.equal(state.workHints,undefined); assert.deepEqual(state.accepted,[]);
 });
 
-test('idle receipt suppresses only its matching current video probe once',async t=>{
-  const c=await channelFixture(t);await c.executors[0].activate();await c.tick();
-  const socket=c.sockets[0],state=c.states()[0],sha='a'.repeat(64);
-  state.videoSha=sha;
-  const beat=async()=>{
-    await c.adapters.heartbeat();await c.tick();
-    const sent=socket.sent.findLast(f=>f.messageType==='agent.presence');
-    assert.equal(sent.videoProbeSha,sha);
-    return {...presenceReceipt(sent),videoIdleSha:sha};
-  };
-  const stale=await beat();const current=await beat();
-  socket.receive(stale);socket.receive({...current,videoIdleSha:'b'.repeat(64)});await c.tick();
-  assert.equal(state.transport.consumeVideoIdle(sha),false);
-  socket.receive(await beat());await c.tick();
-  assert.equal(state.transport.consumeVideoIdle(sha),true);
-  assert.equal(state.transport.consumeVideoIdle(sha),false);
+for (const version of [null,1]) test(`result work ${version} requires negotiation, exact scope and no presence probe`,async t=>{
+  const c=await channelFixture(t,{resultWorkNotifications:version});await c.executors[0].activate();await c.tick();
+  const socket=c.sockets[0],state=c.states()[0];
+  const registration=socket.sent.find(frame=>frame.messageType==='agent.register');
+  assert.equal(registration.resultWorkNotifications,1);
+  await c.adapters.heartbeat();await c.tick();
+  assert.equal('videoProbeSha' in socket.sent.findLast(f=>f.messageType==='agent.presence'),false);
+  const hint=nativeWorkHint(registration);hint.data.lane='RESULT_ACTION';
+  socket.receive({...hint,data:{...hint.data,agentId:'other'}});
+  socket.receive({...hint,data:{...hint.data,sessionGeneration:'2'}});
+  socket.receive(hint);await c.tick();assert.equal(state.resultHints,version===1?1:undefined);
+  assert.equal(state.workHints,undefined);assert.deepEqual(state.accepted,[]);
 });

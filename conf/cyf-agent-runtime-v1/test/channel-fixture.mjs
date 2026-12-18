@@ -42,7 +42,7 @@ export async function fixture(t, { count = 3, sameAgentId = false, firstIdentity
 
 // M3 adapter acceptance: exact Wire r1 token-free registration and per-subject
 // lifecycle. Synthetic socket/HTTP only; no server/production claim.
-export async function channelFixture(t, { ackRegistration = true, messageWorkNotifications = null, positionWorkNotifications = null, nativeWorkNotifications = null, workspaceFileWorkNotifications = null, archiveJobDiscovery = null, chatReady = false, types = ['TASK_INVITE'], healthy = true, validateBusiness = false, firstIdentity = {}, hostId = 'stable-host', instanceId = 'boot-fixture', previousGeneration = 6, comparePrepared, measureSkills = false, sessionFailureOnce = null, reconcileSkills = false, modelSync = false } = {}) {
+export async function channelFixture(t, { ackRegistration = true, resultWorkNotifications = null, messageWorkNotifications = null, positionWorkNotifications = null, nativeWorkNotifications = null, workspaceFileWorkNotifications = null, archiveJobDiscovery = null, chatReady = false, types = ['TASK_INVITE'], healthy = true, validateBusiness = false, firstIdentity = {}, hostId = 'stable-host', instanceId = 'boot-fixture', previousGeneration = 6, comparePrepared, measureSkills = false, sessionFailureOnce = null, reconcileSkills = false, modelSync = false } = {}) {
   const { EventEmitter } = await import('node:events');
   const { RuntimeV1Client } = await import('../lib/runtime-client.mjs');
   const f = await fixture(t, { count: 2, firstIdentity }); f.raw.hostId=hostId; if (modelSync) await f.profile(0, {modelSync:{enabled:true}}); const config = await f.config();
@@ -64,6 +64,7 @@ export async function channelFixture(t, { ackRegistration = true, messageWorkNot
         messageId: frame.messageId, agentId: frame.agentId, runtimeInstanceId: frame.runtimeInstanceId,
         installationId: frame.installationId, hostId: frame.hostId, sessionGeneration: frame.sessionGeneration,
         status: 'online', durableStateHealthy: frame.durableStateHealthy, readyCommandTypes: frame.readyCommandTypes,
+        ...(resultWorkNotifications === 1 ? { resultWorkNotifications: 1 } : {}),
         ...(messageWorkNotifications === 1 ? { messageWorkNotifications: 1 } : {}),
         ...(positionWorkNotifications === 1 ? { positionWorkNotifications: 1 } : {}),
         ...(nativeWorkNotifications === 1 ? { nativeWorkNotifications: 1 } : {}),
@@ -96,7 +97,7 @@ export async function channelFixture(t, { ackRegistration = true, messageWorkNot
           comparePreparedInstruction: (outputs,pin,session) => { (state.instructionReads ||= []).push([outputs,pin,session.sessionGeneration]);return state.preparedGroup; },
           comparePreparedLocalTask: outputs => { (state.preparedReads ||= []).push(outputs);return comparePrepared ? comparePrepared(outputs) : state.preparedGroup; },
           modelIdle: () => !state.busy, prepareModel: model => state.prepareModel(model),
-          videoProbeSha: () => state.videoSha,
+          resultWorkAvailable: () => { state.resultHints=(state.resultHints??0)+1 },
           messageWorkAvailable: () => { state.messageHints = (state.messageHints || 0) + 1; },
           nativeWorkAvailable: () => { state.workHints = (state.workHints || 0) + 1; },
           bindWorkspaceFileWorkNotifications: version => { state.fileWorkNotificationVersion = version; },

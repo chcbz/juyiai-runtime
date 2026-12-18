@@ -98,7 +98,7 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
       let socket = null; let observer = null; let abort = null; let loop = null; let channelConfirmed = false;
       let admitted = true; let activation = null; let resolveActivated; let rejectActivated; let closed = null;
       let lastPresenceSentAt = null; let lastPresenceAckAt = null; let channelState = 'initializing'; let lastFailure = null;
-      let videoProbe = null;
+      let resultWorkEnabled = false;
       let nativeWorkEnabled = false, messageWorkEnabled = false;
       let positionWorkEnabled = false, positionDue = 0, positionDirty = false, positionFlight = null;
       // O(1) state per activated subject, no per-task subscriptions. Presence samples only after an
@@ -166,6 +166,7 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
         const healthy = durable(); const retainConfirmed = channelConfirmed && declaredHealthy && healthy;
         declaredHealthy = healthy; requestTypes = healthy ? executor.readyCommandTypes() : [];
         const envelope = module.buildProtocolEnvelope('agent.register', { ...executor.registrationPayload(),
+          ...(executor.resultWorkAvailable ? { resultWorkNotifications: 1 } : {}),
           ...(executor.messageWorkAvailable ? { messageWorkNotifications: 1 } : {}),
           ...(executor.reconcilePositionSkills ? { positionWorkNotifications: 1 } : {}), pricingProfiles:pricingReport(healthy),
           messageId: randomUUID(), durableStateHealthy: healthy, readyCommandTypes: requestTypes }, executor.state().profile, instanceId);
@@ -173,7 +174,7 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
         // Initial registration/disconnect/rejection still withdraw authority; health
         // and actual executor capabilities remain part of ready() while ACK is pending.
         registrationEpoch++; observer.begin(envelope.messageId); channelConfirmed = retainConfirmed;
-        if (!channelConfirmed) { positionWorkEnabled = false; positionDue = 0; messageWorkEnabled = false; nativeWorkEnabled = false; registeredAt = null; serviceReadyAt = null; }
+        if (!channelConfirmed) { positionWorkEnabled = false; positionDue = 0; resultWorkEnabled = false; messageWorkEnabled = false; nativeWorkEnabled = false; registeredAt = null; serviceReadyAt = null; }
         if (!send(envelope)) observer.sendFailed(envelope.messageId);
         return true;
       };
@@ -188,12 +189,6 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
       const transport = {
         ready, reportReady: () => admitted && channelConfirmed && !!client.currentSession && socket?.readyState === 1, send, readyCommandTypes: () => ready() ? executor.readyCommandTypes().filter(type => requestTypes.includes(type)) : [], headers: () => client.sessionHeaders(),
         acknowledge: (command, status, version) => client.acknowledge(runtimeAckWireContext(command), status, version, { signal: abort?.signal }), nativeFetch: (url, opts) => client.nativeFetch(url, opts),
-        consumeVideoIdle: sha => {
-          const probe = videoProbe;
-          videoProbe = null;
-          return probe?.confirmed === true && probe.session === client.currentSession && probe.sha === sha &&
-            performance.now() - probe.sentAt < 5000;
-        },
         messageWorkEnabled: () => messageWorkEnabled,
         refreshCapabilities: register
       };
@@ -204,7 +199,7 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
         replay = Promise.resolve().then(() => executor.resume({ heartbeat })).catch(error => logger('runtime-replay-failed', { code: error.code || 'REPLAY_FAILED' }));
         void replay.finally(() => { replay = null; });
       };
-      const disconnect = () => { videoProbe = null; models?.reset(); reportCosts=costProfileReporter();profileSequence=0n;profileSha=null;recheckProfile=null;registrationEpoch++; channelState = 'disconnected'; lastPresenceAckAt = null; registeredAt = null; serviceReadyAt = null; channelConfirmed = false; managementSession = null; observer?.disconnect(); executor.disconnected(); client.invalidateSession(); };
+      const disconnect = () => { resultWorkEnabled = false; models?.reset(); reportCosts=costProfileReporter();profileSequence=0n;profileSha=null;recheckProfile=null;registrationEpoch++; channelState = 'disconnected'; lastPresenceAckAt = null; registeredAt = null; serviceReadyAt = null; channelConfirmed = false; managementSession = null; observer?.disconnect(); executor.disconnected(); client.invalidateSession(); };
       const connectOnce = async signal => {
         channelState = 'connecting';
         const authStart=performance.now();
@@ -270,6 +265,7 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
               channelConfirmed = true; managementSession = session; registeredAt = Date.now(); serviceReadyAt = ready() ? registeredAt : null;
               const positionStartup = !positionWorkEnabled && payload.positionWorkNotifications === 1;
               positionWorkEnabled = payload.positionWorkNotifications === 1;
+              resultWorkEnabled = !!executor.resultWorkAvailable && payload.resultWorkNotifications === 1;
               messageWorkEnabled = !!executor.messageWorkAvailable && payload.messageWorkNotifications === 1;
               nativeWorkEnabled = payload.nativeWorkNotifications === 1;
               executor.bindWorkNotifications?.(nativeWorkEnabled ? 1 : null);
@@ -277,6 +273,7 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
               // activation waits for the follow-up catalog registration ACK; otherwise the
               // shared host could freeze INITIALIZED while re-registration is in flight.
               const measuring = executor.bindSkillSession?.(skillSessionBinding(payload, session)) === true;
+              if (!measuring) executor.bindResultWork?.(resultWorkEnabled);
               if (positionStartup) positionDirty = true;
               if (positionWorkEnabled && !measuring && positionDirty) reconcilePositions();
               if (models && !measuring && ready()) {
@@ -347,8 +344,9 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
             // This is a lossy scheduling hint, never an executable command or durable ACK.
             if (frame.messageType === 'runtime.work.available') {
               const position = frame.lane === 'POSITION_SKILL';
+              const result = frame.lane === 'RESULT_ACTION';
               const message = frame.lane === 'RESULT_MESSAGE';
-              const enabled = position ? positionWorkEnabled : message ? messageWorkEnabled :
+              const enabled = result ? resultWorkEnabled : position ? positionWorkEnabled : message ? messageWorkEnabled :
                 frame.lane === 'NATIVE_CONVERSATION' && nativeWorkEnabled;
               if (frame.notificationVersion !== 1 || !enabled
                   || frame.agentId !== session.canonicalAgentId
@@ -356,6 +354,7 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
                     .some(key => frame[key] !== session[key])) {
                 logger('runtime-frame-rejected', { code: 'RUNTIME_WORK_HINT_INVALID' }); return;
               }
+              if (result) { executor.resultWorkAvailable(); return; }
               if (message) { executor.messageWorkAvailable(); return; }
               if (position) { reconcilePositions(true); return; }
               const receivedAtMs = Date.now();
@@ -380,9 +379,6 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
               }
               // Do not log the frame, arbitrary trace fields, error text or tokens.
               lastPresenceAckAt = Date.now();
-              if (videoProbe && payload.code === 'E0' && payload.status === 'online' &&
-                  payload.correlationId === videoProbe.id && payload.videoIdleSha === videoProbe.sha &&
-                  session === videoProbe.session) videoProbe.confirmed = true;
               if (models && payload.code === 'E0' && payload.status === 'online'
                   && ['installationId','hostId','sessionGeneration'].every(key => payload[key] === session[key])) {
                 models.receive(payload.correlationId, payload.modelTarget);
@@ -466,11 +462,9 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
             } catch { /* a changed/unavailable toolchain withdraws, never warms the engine */ }
             epoch=observeProfile(sha);
           }
-          const sha = readyWithHealth(healthy) ? executor.videoProbeSha?.() : null;
-          const presence = module.buildProtocolEnvelope('agent.presence', { messageId:randomUUID(), ...(sha ? {videoProbeSha:sha} : {}), ...(epoch?{configurationEpoch:epoch}:{}),
+          const presence = module.buildProtocolEnvelope('agent.presence', { messageId:randomUUID(), ...(epoch?{configurationEpoch:epoch}:{}),
             ...(models ? { modelSync:1, modelTransition:models.snapshot() } : {}),
             status: readyWithHealth(healthy) ? 'online' : 'offline', durableStateHealthy: healthy }, executor.state().profile, instanceId);
-          videoProbe = sha ? { sha, id:presence.messageId, session:client.currentSession, sentAt:performance.now() } : null;
           models?.sent(presence.messageId);
           if (send(presence)) lastPresenceSentAt = Date.now();
           // Health revocation never removes authorization to report known outcomes.

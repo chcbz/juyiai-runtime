@@ -693,14 +693,11 @@ After commit the API may send `runtime.work.available` version 1, lane `RESULT_M
 with the existing subject and session fields only. The hint cannot authorize a send.
 An empty take suppresses discovery for 90 seconds, checked on the existing heartbeat;
 loss near an order deadline can still result in expiry. Unnegotiated sessions retain
-heartbeat discovery. Explicit operations, receipt recovery and video presence are unchanged.
+heartbeat discovery. Explicit operations and receipt recovery are unchanged.
 
-### Idle video presence
+### Result actions
 
-An eligible device adds only `videoProbeSha` to `agent.presence`. The existing
-staggered discovery can skip a take only with a matching, current `videoIdleSha`
-receipt. A receipt expires in five seconds and is consumed once. No extra timer,
-wait for a receipt, command authority or local queue. Old peers still use HTTP.
+Negotiate `resultWorkNotifications: 1` at registration. On a confirmed session the installed adapter registers its operator configuration via authenticated `POST /internal/agent/executions/videos/bind` (`{selection,until}` in the standard data envelope). This is not a browser login probe and never takes work. Configuration edits require re-registration. The backend sends scoped `runtime.work.available` with lane `RESULT_ACTION` only for committed or due work. Lost hints recover from the existing order review. No probe on presence or idle take. Claims, seal-before-submit, public verification and message delivery retain their authorization. Deploy backend first; do not enable new subscriptions until the registering adapter is connected.
 
 ### Deferred effects for trusted direct adapters (candidate)
 

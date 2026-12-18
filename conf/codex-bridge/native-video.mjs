@@ -62,9 +62,6 @@ export async function videoStep({selection,until,post,adapter,current,verify=ano
   if(await verify(work))await update('public',materialSha,work.bvid)
 }
 
-const selectionDigest = ({mid,publicationSha,creator,publisher}) => skillDigest([
-  mid,publicationSha,creator.installationId,creator.packageSha256,publisher.installationId,publisher.packageSha256])
-
 function device(state) {
   const {skillRegistry:registry,runtimeTransport:transport,profile}=state
   const fence=registry.fence
@@ -85,20 +82,12 @@ function device(state) {
   return {selection,until,current,socket,transport,profile}
 }
 
-// Only advertise a locally usable, unexpired binding. A bad device cannot break presence.
-export function videoProbeSha(state) {
-  try {
-    if(state.nativeVideoFlight || installed(state.skillRegistry).length!==2)return
-    const probe=device(state)
-    if(probe && Date.now()<probe.until && probe.current())return selectionDigest(probe.selection)
-  } catch { /* normal take reports local configuration errors */ }
-}
-
-async function run(state) {
+// Registration establishes the authorized device without discovering or taking work.
+async function run(state,register) {
   const active=device(state)
   if(!active)return
   const {selection,until,current,socket,transport,profile}=active
-  if(Date.now()<until && current() && transport.consumeVideoIdle?.(selectionDigest(selection)))return
+  need(Date.now()<until && current())
   async function post(verb,data) {
     const id=randomUUID()
     const res=await transport.nativeFetch(new URL(`/internal/agent/executions/videos/${verb}`,profile.workspaceFileApiOrigin),{
@@ -107,13 +96,20 @@ async function run(state) {
     need(res.ok && body?.requestId===id && body.protocolVersion===1 && body.code==='E0')
     return body.data
   }
+  if(register){
+    need(await post('bind',{selection,until})===true && current())
+    return
+  }
   const adapter=(verb,args)=>local(socket,verb,args,AbortSignal.timeout(Math.max(1,Math.min(args.deadline-Date.now(),verb==='lookup'?130000:900000))))
   await videoStep({selection,until,current,adapter,post})
 }
-export function pollNativeVideos(state, defer) {
-  if(state.nativeVideoFlight || installed(state.skillRegistry).length!==2)return
-  if(defer)return defer(pollNativeVideos)
-  state.nativeVideoFlight=Promise.resolve().then(()=>run(state))
-    .then(()=>{state.nativeVideoError=null},()=>{state.nativeVideoError='NATIVE_VIDEO_UNAVAILABLE'})
-    .finally(()=>{state.nativeVideoFlight=null})
+// A hint is lossy, not an execution grant. A missed hint is retried by order review.
+export function handleResultWork(state,register=false) {
+  if(!state || state.disposed || state.processor?.paused || !state.runtimeTransport?.ready() || installed(state.skillRegistry).length!==2)return
+  const flight=register?'resultRegistrationFlight':'nativeVideoFlight'
+  if(state[flight])return state[flight]
+  state[flight]=Promise.resolve().then(()=>run(state,register))
+    .then(()=>{state.nativeVideoError=null;return true},()=>{state.nativeVideoError='NATIVE_VIDEO_UNAVAILABLE';return false})
+    .finally(()=>{state[flight]=null})
+  return state[flight]
 }

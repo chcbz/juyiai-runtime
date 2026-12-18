@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {anonymousWork,videoStep,pollNativeVideos,videoProbeSha} from '../native-video.mjs'
+import {anonymousWork,videoStep,handleResultWork} from '../native-video.mjs'
 import {skillHash} from '../skill-executor.mjs'
 import {skillConversationHttpScope} from '../../cyf-agent-runtime-v1/lib/runtime-client.mjs'
 import {createServer} from 'node:http'
@@ -46,7 +46,7 @@ test('anonymous verification binds title, author, original aid, public state and
     });assert.equal(valid,!Object.keys(change).length)
   }
 })
-test('heartbeat uses owner pins, local socket and v1, without overlapping or sending private arguments',async t=>{
+test('result notification uses owner pins, local socket and v1, without overlapping or sending private arguments',async t=>{
   const root=mkdtempSync(join(tmpdir(),'nv-')),socket=join(root,'a'),file=join(root,'config'),requests=[]
   const server=createServer(async(req,res)=>{let raw='';for await(const b of req)raw+=b;const data=JSON.parse(raw);requests.push(req.url);res.end(JSON.stringify(data.claim||data.account?{}:ready))})
   server.listen(socket);await once(server,'listening');chmodSync(socket,0o600);t.after(()=>{server.close();rmSync(root,{recursive:true,force:true})})
@@ -55,14 +55,11 @@ test('heartbeat uses owner pins, local socket and v1, without overlapping or sen
   const skills=[selection.creator,selection.publisher].map(p=>({skillKey:p.installationId,skillInstallationId:p.installationId,enabled:true,packageSha256:p.packageSha256}))
   const state={skillRegistry:{scope,fence:{},declaration:()=>({skills})},runtimeTransport:{ready:()=>true,nativeFetch:async(url,opts)=>{
     assert.ok(skillConversationHttpScope(url,opts));assert.ok(!skillConversationHttpScope(url,{}));requests.push(url.pathname.split('/').at(-1))
-    return {ok:true,json:async()=>({requestId:opts.headers['X-Request-Id'],protocolVersion:1,code:'E0',data:url.pathname.endsWith('/take')?[job]:{phase:'CHECK'}})}
+    return {ok:true,json:async()=>({requestId:opts.headers['X-Request-Id'],protocolVersion:1,code:'E0',data:url.pathname.endsWith('/bind')?true:url.pathname.endsWith('/take')?[job]:{phase:'CHECK'}})}
   }},profile:{workspaceFileApiOrigin:'https://fixture.invalid',skillExecutionConfigFile:file}}
-  const digest=videoProbeSha(state)
-  assert.equal(digest,skillHash(JSON.stringify(['123',selection.publicationSha,'video-create',selection.creator.packageSha256,'bilibili-publish',selection.publisher.packageSha256])))
-  state.runtimeTransport.consumeVideoIdle=sha=>sha===digest
-  pollNativeVideos(state);await state.nativeVideoFlight;assert.deepEqual(requests,[])
-  delete state.runtimeTransport.consumeVideoIdle
-  pollNativeVideos(state);pollNativeVideos(state);await state.nativeVideoFlight
-  assert.equal(state.nativeVideoError,null);assert.deepEqual(requests,['take','/v1/render','seal','/v1/submit'])
-  skills[0].packageSha256=operation;assert.equal(videoProbeSha(state),undefined);pollNativeVideos(state);await state.nativeVideoFlight;assert.ok(state.nativeVideoError);assert.equal(requests.length,4)
+  assert.equal(await handleResultWork(state,true),true)
+  assert.deepEqual(requests,['bind'])
+  await Promise.all([handleResultWork(state),handleResultWork(state)])
+  assert.equal(state.nativeVideoError,null);assert.deepEqual(requests,['bind','take','/v1/render','seal','/v1/submit'])
+  skills[0].packageSha256=operation;await handleResultWork(state);assert.ok(state.nativeVideoError);assert.equal(requests.length,5)
 })
