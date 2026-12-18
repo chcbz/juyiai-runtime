@@ -1,6 +1,7 @@
 import { modelIdle, prepareModel } from './model-candidate.mjs'
 import { bindInstalledCapability, runDirectCapability } from './native-installed-capability.mjs'
 import { onNewInstallation, storeLocalRunnerReadback, loadLocalRunnerReadback, certifyNativeRelease, loadNativeRelease, certifyTypedRelease, loadTypedRelease } from './native-release-readiness.mjs'
+import { postNativeImage } from './native-image-transport.mjs'
 import { validateNativeImageSettings } from './native-image-tool.mjs'
 import { readModelAuthFile } from './model-auth.mjs'
 import { isDeepStrictEqual } from 'node:util'
@@ -4316,9 +4317,9 @@ export const bindMeasuredSkillSession = (state, binding) => {
           // Reuse verified provider configuration; no thread/start or turn/start.
           if (direct) return runDirectCapability(request, { settings, chatProvider, subjectHome: state.profile.codexHome,
             jobGrant: subjectConfig()?.directJobs?.[request.entries[0]?.descriptor?.skillInstallationId],
-            fetchFn: globalThis.fetch, configReadback: async () => (state.appServerAdapter ?? await state.ensureAppServer?.())?.readback?.config })
+            fetchFn: postNativeImage, configReadback: async () => (state.appServerAdapter ?? await state.ensureAppServer?.())?.readback?.config })
           const bound = bindInstalledCapability(request, {settings, chatProvider, parentProfile:state.profile,
-            configReadback:() => state.appServerAdapter?.readback?.config, subjectHome:state.profile.codexHome, fetchFn:globalThis.fetch})
+            configReadback:() => state.appServerAdapter?.readback?.config, subjectHome:state.profile.codexHome, fetchFn:postNativeImage})
           const skillConfiguration = bound ? [] : resolveNativeSkillConfiguration(request.command, request.entries, subjectConfig())
           if (bound && !request.store.read('native-start-attempt') && !state.appServerAdapter) await state.ensureAppServer?.()
           return runNativeExecution({ ...request, ...(bound && !bound.mountPackage ? {entries:[]} : {}), profileRuntime, skillConfiguration,

@@ -2,7 +2,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { prepareNativeImageCall } from '../native-image-transport.mjs'
+import https from 'node:https'
+import { PassThrough } from 'node:stream'
+import { prepareNativeImageCall, postNativeImage } from '../native-image-transport.mjs'
 
 const png = readFileSync(new URL('./fixtures/native-edit-input.png', import.meta.url))
 function fixture(t, overrides = {}) {
@@ -117,5 +119,49 @@ test('edit state does not authorize other fields, invalid metadata or malformed 
     const { args } = fixture(t, { fetchFn: async url => imageResponse(url, undefined,
       { encrypted_edit_state: 'opaque-fixture', ...extra }) })
     await assert.rejects(prepareNativeImageCall(args)({ prompt: 'draw' }), { code: 'CONTROLLED_IMAGE_RESPONSE_INVALID' })
+  }
+})
+
+test('slow image POST has one 15 minute budget including the body, with no redirect replay', async t => {
+  let count = 0
+  const deadline = new AbortController()
+  t.mock.method(AbortSignal, 'timeout', ms => { assert.equal(ms, 900_000); return deadline.signal })
+  t.mock.method(https, 'request', (url, options, accept) => {
+    assert.equal(options.method, 'POST')
+    assert.equal(options.agent, false)
+    const req = new PassThrough()
+    req.end = body => {
+      assert.equal(options.headers['Content-Length'], Buffer.byteLength(body))
+      const res = Object.assign(new PassThrough(), { statusCode: ++count === 1 ? 200 : 307,
+        headers: { 'content-type': 'application/json', location: 'https://other.invalid/' } })
+      accept(res)
+      res.end(JSON.stringify({ data: [{ b64_json: png.toString('base64') }] }))
+    }
+    return req
+  })
+  const { args } = fixture(t, { fetchFn: postNativeImage })
+  assert.deepEqual(await prepareNativeImageCall(args)({ prompt: '图' }), png)
+  await assert.rejects(prepareNativeImageCall(args)({ prompt: '图' }), { code: 'CONTROLLED_IMAGE_PROVIDER_REJECTED' })
+  assert.equal(count, 2)
+})
+
+test('lease cancellation or deadline interrupts an unfinished body without resubmission', async t => {
+  const deadline = new AbortController()
+  t.mock.method(AbortSignal, 'timeout', () => deadline.signal)
+  for (const expired of [false, true]) {
+    const caller = new AbortController()
+    const waits = []
+    const { args, events } = fixture(t, { observeBlockingCall: v => waits.push(v), fetchFn: async (url, { signal }) => {
+      const body = new ReadableStream({ start(c) {
+        signal.addEventListener('abort', () => c.error(signal.reason), { once: true })
+        setImmediate(() => (expired ? deadline : caller).abort())
+      } })
+      return { status: 200, body, url }
+    } })
+    const call = prepareNativeImageCall(args)
+    await assert.rejects(call({ prompt: 'draw', signal: caller.signal }), { code: 'CONTROLLED_IMAGE_OUTCOME_UNKNOWN' })
+    await assert.rejects(call({ prompt: 'again' }), { code: 'NATIVE_IMAGE_ALREADY_STARTED' })
+    assert.deepEqual(waits, [true, false])
+    assert.deepEqual(events, ['reserve'])
   }
 })

@@ -1,5 +1,7 @@
 /** Host-only transport for the chat gateway's Images endpoints. The caller owns
  * task/turn authorization, input materialization, durable effects and artifacts. */
+import https from 'node:https'
+import { Readable } from 'node:stream'
 import { assertFileAuthConfig, readModelAuthFile } from './model-auth.mjs'
 import { validateNativeConversationOutput } from './conversation-native.mjs'
 import { responsePng } from './skill-runners/image-http-codec.mjs'
@@ -9,6 +11,25 @@ const paths = Object.freeze({ generate: 'images/generations', edit: 'images/edit
 const inputMimes = new Set(['image/png', 'image/jpeg', 'image/webp'])
 export const NATIVE_IMAGE_MAX_INPUT_BYTES = 15 * 1024 * 1024 // combined base64 envelope stays within 20 MiB
 const maxResponseBytes = 24 * 1024 * 1024 // 16 MiB PNG plus base64 and metadata
+
+// One deadline for headers AND body. Ordinary fetch may also impose its own
+// five-minute header/body idle limits. Use a single HTTPS POST, never follow
+// redirects or retry a potentially billed operation. Lease cancellation wins.
+const imageWaitMs = 15 * 60_000
+export function postNativeImage(url, { headers, body, signal }) {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted()
+    const req = https.request(url, { method: 'POST', agent: false, signal,
+      headers: { ...headers, 'Accept-Encoding': 'identity', 'Content-Length': Buffer.byteLength(body) } }, res => {
+      const stream = Readable.toWeb(res)
+      resolve({ url, status: res.statusCode, redirected: false,
+        headers: { get: name => res.headers[name.toLowerCase()] ?? null },
+        body: stream, get bodyUsed() { return Readable.isDisturbed(stream) } })
+    })
+    req.on('error', reject)
+    req.end(body)
+  })
+}
 
 async function readBoundedJson(response) {
   const reader = response.body?.getReader()
@@ -75,7 +96,7 @@ export function prepareNativeImageCall({ operation, model, subjectHome, chatProv
     let response
     try {
       response = await fetchFn(href, {
-        method: 'POST', redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(300_000), ...(signal ? [signal] : [])]),
+        method: 'POST', redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(imageWaitMs), ...(signal ? [signal] : [])]),
         headers: { Authorization: `Bearer ${key}`, Accept: 'application/json', 'Content-Type': 'application/json' },
         body: JSON.stringify({ model, prompt, ...(quality !== undefined ? { quality } : {}), ...(images.length ? { images } : {}), n: 1, output_format: 'png' })
       })
