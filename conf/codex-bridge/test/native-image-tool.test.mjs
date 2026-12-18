@@ -343,3 +343,26 @@ test('concurrent direct orders isolate stores and settle each invocation once', 
     assert.deepEqual(request.store.loadResult(),results[i])
   }
 })
+
+test('a pinned async direct adapter propagates suspension, then only looks up the original operation', async t => {
+  const { imageAdapter } = await import('../native-image-adapter.mjs')
+  const { SkillEffects, EffectSuspended } = await import('../skill-execution-store.mjs')
+  const { request, context, calls } = directFixture(t)
+  let submitted = 0, queried = 0, remote
+  // Fixture uses the existing pinned capability, without changing the production registry.
+  assert.equal(imageAdapter.asyncDirect, undefined)
+  t.after(() => { delete imageAdapter.asyncDirect })
+  imageAdapter.asyncDirect = async () => ({ bindingSha256: 'a'.repeat(64),
+    async submit() { submitted++; return {status:'PENDING',providerRequestId:'job1',resumeAfterSeconds:10} },
+    async lookup(id) { queried++; assert.equal(id,'job1'); return {status:'SUCCEEDED',providerRequestId:id,bytes:png} } })
+  const effects = resume => new SkillEffects({ store:request.store, checkLease() {}, resume, mayStart:()=>!resume,
+    start:async () => ({schemaVersion:1,disposition:'NEW',status:'START_RECORDED',providerRequestId:null,resultDigest:null}),
+    report:async (id, body) => {
+      remote = {status:body.status,providerRequestId:body.providerRequestId,effectSha256:body.effectDigest,bindingRevision:null,resumeAt:Date.now()-1}
+      return {schemaVersion:1,disposition:'KNOWN',status:body.status,providerRequestId:body.providerRequestId,resultDigest:body.resultDigest}
+    } })
+  await assert.rejects(runDirectCapability({...request,effects:effects(null)},context), EffectSuspended)
+  assert.equal(request.store.loadResult(), null)
+  const result = await runDirectCapability({...request,mayStartTurn:false,effects:effects({allowedWork:['QUERY_EFFECT'],effects:{direct:remote}})},context)
+  assert.equal(result.result.artifacts[0].sha256,skillHash(png)); assert.equal(submitted,1); assert.equal(queried,1); assert.equal(calls.length,0)
+})

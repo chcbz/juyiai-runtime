@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, rmSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
-import { SkillConversationLane, parseSkillInputSnapshot, validateCommittedSkillResult, skillCommandFromWire } from '../skill-conversation.mjs'
+import { SkillConversationLane, SkillExecutionSlots, parseSkillInputSnapshot, validateCommittedSkillResult, skillCommandFromWire } from '../skill-conversation.mjs'
 import { skillDigest, skillHash, skillCanonicalJson } from '../skill-executor.mjs'
 import { SkillExecutionStore } from '../skill-execution-store.mjs'
 import { skillConversationHttpScope } from '../../cyf-agent-runtime-v1/lib/runtime-client.mjs'
@@ -1135,3 +1135,47 @@ for (const scenario of ['commit', 'lost-response', 'bad-digest', 'adapter-error'
     assert.ok(existsSync(output) && existsSync(other))
   })
 }
+
+test('async effect: release the only slot, recover on a fresh lane, never submit twice', async t => {
+  const f = fixture(t), slots = new SkillExecutionSlots(1, 1, 1)
+  let now = Date.now(), submitted = 0, queries = 0, remote, flight, lose = true
+  const errors = []
+  const live = { slots, current: () => true, wake() {}, settled() {}, track: job => { flight = job },
+    onIssue: error => errors.push(error), onError: error => errors.push(error) }
+  const options = { ...f.options, now: () => now,
+    fetchFn: async (url, opts) => {
+      if (url.pathname.endsWith('/resume')) {
+        const data = (await (await f.options.fetchFn(url, opts)).json()).data
+        return response(url, { ...data, phase: 'WAITING_PROVIDER', allowedWork: ['QUERY_EFFECT','RECOVER_LOCAL_RESULT'], effects: { job: remote } })
+      }
+      if (!url.pathname.includes('/effects/job/')) return f.options.fetchFn(url, opts)
+      const b = JSON.parse(opts.body), start = url.pathname.endsWith('/start')
+      assert.equal(b.executionId, f.c.executionId); assert.equal(b.snapshotSha256, f.c.snapshotDigest)
+      assert.equal(b.fence.version, '9007199254740993'); assert.equal(b.providerBindingRevision, null)
+      if (start) assert.equal(remote, undefined)
+      if (b.status === 'ACCEPTED') assert.equal(b.resumeAfterSeconds, 60)
+      remote = { effectSha256: b.effectSha256, bindingRevision: null, status: b.status ?? 'START_RECORDED',
+        providerRequestId: b.providerRequestId ?? null, resumeAt: now + 60000 }
+      if (lose && b.status === 'ACCEPTED') { lose = false; throw new Error('lost response after commit') }
+      return response(url, { schemaVersion: 1, disposition: start ? 'NEW' : 'KNOWN', status: remote.status,
+        providerRequestId: remote.providerRequestId, resultSha256: b.resultSha256 ?? null })
+    },
+    runNative: async ({ effects, store }) => {
+      const pending = { status: 'PENDING', providerRequestId: 'provider_1', resumeAfterSeconds: 60 }
+      const result = await effects.invokeAsync('job', { input: 'x' }, {
+        submit: async () => { submitted++; return pending },
+        lookup: async id => { assert.equal(id, 'provider_1'); queries++; return queries === 1 ? pending : { status:'SUCCEEDED',providerRequestId:id } }
+      })
+      return store.persistNativeResult({ data: { summary: result.status }, artifacts: [], inputReceipts: [], effectDependencies: [] })
+    } }
+  const tick = async lane => {
+    flight = null; await lane.poll({ live }); await flight
+    assert.equal(slots.active.size, 0); assert.equal(lane.busyScopes.size, 0)
+  }
+  await tick(new SkillConversationLane(options)); assert.equal(errors.shift()?.code, 'SKILL_TRANSPORT_UNKNOWN')
+  const lane = new SkillConversationLane(options); await tick(lane)
+  assert.equal(lane.nextRecoveryAt(), now + 65000); assert.equal(queries, 0)
+  now += 60000; await tick(lane); assert.equal(queries, 1); assert.equal(f.serverManifest(), null)
+  now += 60000; await tick(lane); assert.equal(queries, 2); assert.equal(submitted, 1)
+  assert.deepEqual(errors, []); assert.equal(f.serverManifest()?.data.summary, 'SUCCEEDED')
+})

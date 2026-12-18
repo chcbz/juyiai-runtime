@@ -281,11 +281,32 @@ export class SkillExecutionStore {
 
 }
 
+// Only generated after the API confirms the durable operation and delayed wake.
+export class EffectSuspended extends Error {
+  constructor(nextAt) { super('SKILL_EFFECT_SUSPENDED'); this.nextAt = nextAt }
+}
+
 export class SkillEffects {
-  constructor({ store, start, report, checkLease, bindingRevision = null, mayStart = () => true }) {
+  constructor({ store, start, report, checkLease, bindingRevision = null, mayStart = () => true, resume = null, now = Date.now }) {
+    this.resume = resume; this.now = now
     this.store = store; this.start = start; this.report = report; this.checkLease = checkLease; this.bindingRevision = bindingRevision; this.mayStart = mayStart
   }
-  async invoke(effectId, request, invoke) {
+  // Only a trusted host adapter can supply callbacks. Never infer an operation
+  // from model output or interpret a successful synchronous value as a job.
+  async invokeAsync(effectId, request, { submit, lookup }) {
+    if (typeof lookup !== 'function') fail('SKILL_EFFECT_INVALID')
+    return this.invoke(effectId, request, submit, lookup)
+  }
+  async suspend(effectId, local) {
+    this.checkLease()
+    const receipt = await this.report(effectId, { effectDigest: local.effectDigest,
+      providerBindingRevision: this.bindingRevision, status: 'ACCEPTED', providerRequestId: local.providerRequestId,
+      resultDigest: null, resumeAfterSeconds: local.resumeAfterSeconds })
+    if (receipt?.schemaVersion !== 1 || receipt.disposition !== 'KNOWN' || receipt.status !== 'ACCEPTED' ||
+        receipt.providerRequestId !== local.providerRequestId || receipt.resultDigest !== null) fail('SKILL_EFFECT_REPORT_UNCONFIRMED')
+    throw new EffectSuspended(local.nextAt)
+  }
+  async invoke(effectId, request, invoke, lookup = null) {
     if (!skillId(effectId) || typeof invoke !== 'function') fail('SKILL_EFFECT_INVALID')
     const effectDigest = skillDigest({ request, bindingRevision: this.bindingRevision })
     const name = `effect-${effectId.replace(/[^a-zA-Z0-9_-]/g, '_')}-${skillHash(effectId).slice(0, 12)}`
@@ -297,6 +318,24 @@ export class SkillEffects {
       const confirmation = await this.report(effectId, { effectDigest, providerBindingRevision: this.bindingRevision, status: 'SUCCEEDED', providerRequestId: local.providerRequestId, resultDigest: local.resultDigest })
       this.confirm(confirmation, local)
       return this.restore(local)
+    }
+    if (local?.status === 'FAILED' && lookup) return this.persistFailure(effectId, local)
+    if (local?.status === 'ACCEPTED') {
+      this.checkLease()
+      const remote = this.resume?.effects?.[effectId]
+      if (!lookup || !this.resume?.allowedWork?.includes('QUERY_EFFECT') || !skillId(local.providerRequestId) ||
+          !Number.isSafeInteger(local.nextAt) || !Number.isSafeInteger(local.resumeAfterSeconds) ||
+          local.resumeAfterSeconds < 1 || local.resumeAfterSeconds > 86400 || remote?.effectSha256 !== effectDigest ||
+          remote.bindingRevision !== this.bindingRevision) fail('SKILL_RESULT_UNKNOWN')
+      // Crash before ACK: restore only the receipt. Never call submit again.
+      if (remote.status === 'START_RECORDED' && remote.providerRequestId == null) return this.suspend(effectId, local)
+      if (remote.status !== 'ACCEPTED' || remote.providerRequestId !== local.providerRequestId ||
+          !Number.isSafeInteger(remote.resumeAt)) fail('SKILL_RESULT_UNKNOWN')
+      if (remote.resumeAt > this.now()) throw new EffectSuspended(remote.resumeAt)
+      let value
+      try { value = await lookup(local.providerRequestId) } catch { fail('SKILL_RESULT_UNKNOWN') }
+      if (value?.providerRequestId !== local.providerRequestId) fail('SKILL_EFFECT_CONFLICT')
+      return this.persistAsync(effectId, name, local, value)
     }
     this.checkLease()
     if (!this.mayStart()) fail('SKILL_RESULT_UNKNOWN')
@@ -312,6 +351,37 @@ export class SkillEffects {
       try { await this.report(effectId, { effectDigest, providerBindingRevision: this.bindingRevision, status: 'UNKNOWN', providerRequestId: null, resultDigest: null }) } catch {}
       throw Object.assign(new Error('SKILL_RESULT_UNKNOWN'), { code: 'SKILL_RESULT_UNKNOWN', stage: 'skill-effect-invoke', cause })
     }
+    if (lookup) return this.persistAsync(effectId, name, local, value)
+    return this.persistSuccess(effectId, name, local, value)
+  }
+  async persistAsync(effectId, name, local, value) {
+    if (!skillId(value?.providerRequestId)) fail('SKILL_RESULT_UNKNOWN')
+    if (value.status === 'PENDING') {
+      const delay = value.resumeAfterSeconds
+      if (!Number.isSafeInteger(delay) || delay < 1 || delay > 86400) fail('SKILL_RESULT_UNKNOWN')
+      const pending = { ...local, status: 'ACCEPTED', providerRequestId: value.providerRequestId,
+        resumeAfterSeconds: delay, nextAt: this.now() + delay * 1000 }
+      this.store.write(name, pending)
+      return this.suspend(effectId, pending)
+    }
+    if (value.status !== 'SUCCEEDED' && value.status !== 'FAILED') fail('SKILL_RESULT_UNKNOWN')
+    if (value.status === 'FAILED') {
+      const failure = { ...local, status: 'FAILED', providerRequestId: value.providerRequestId }
+      this.store.write(name, failure)
+      return this.persistFailure(effectId, failure)
+    }
+    return this.persistSuccess(effectId, name, local, value)
+  }
+  async persistFailure(effectId, local) {
+    this.checkLease()
+    const receipt = await this.report(effectId, { effectDigest: local.effectDigest, providerBindingRevision: this.bindingRevision,
+      status: 'FAILED', providerRequestId: local.providerRequestId, resultDigest: null })
+    if (receipt?.schemaVersion !== 1 || receipt.disposition !== 'KNOWN' || receipt.status !== 'FAILED' ||
+        receipt.providerRequestId !== local.providerRequestId || receipt.resultDigest !== null) fail('SKILL_EFFECT_REPORT_UNCONFIRMED')
+    return { status: 'FAILED', providerRequestId: local.providerRequestId }
+  }
+  async persistSuccess(effectId, name, local, value) {
+    const { effectDigest } = local
     // Store actual returned bytes before reporting result or staging any output.
     const encoded = { ...value }
     if (Buffer.isBuffer(value?.bytes)) {

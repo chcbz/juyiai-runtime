@@ -701,3 +701,9 @@ An eligible device adds only `videoProbeSha` to `agent.presence`. The existing
 staggered discovery can skip a take only with a matching, current `videoIdleSha`
 receipt. A receipt expires in five seconds and is consumed once. No extra timer,
 wait for a receipt, command authority or local queue. Old peers still use HTTP.
+
+### Deferred effects for trusted direct adapters (candidate)
+
+A pinned adapter can provide `asyncDirect(request, context)` instead of a synchronous `direct`. Preparation must perform authorization and binding checks only. Return `{bindingSha256, submit, lookup}`; bind the exact installation, principal and destination. `submit()` writes once; `lookup(providerRequestId)` is read-only. Both use the execution abort signal and return `{status:'PENDING', providerRequestId, resumeAfterSeconds}` (integer 1–86400), `{status:'SUCCEEDED', providerRequestId, bytes}` or `{status:'FAILED', providerRequestId}`. IDs must satisfy `skillId` and must not contain secrets. Do not return an ID that cannot be used for read-only verification. Unknown submission outcomes cannot be retried automatically.
+
+The host maps PENDING to the existing ACCEPTED effect report. A confirmed pending job frees the slot and stops renewal; the server schedules a work hint and the existing local recovery timer handles a missing hint. Same-host recovery requires both a durable local checkpoint and an authorized server resume. The adapter must not retain browser sessions in the checkpoint. This is not a script API or a new permission. No existing synchronous adapter is switched by default.

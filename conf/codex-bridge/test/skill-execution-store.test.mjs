@@ -140,3 +140,33 @@ test('retired execution protocols cannot create or mutate checkpoint directories
   }
   assert.equal(SkillExecutionStore.prototype.persistResult, undefined)
 })
+
+test('async effect: missing resume permission or changed provider identity never authorizes a second write', async t => {
+  const { store } = setup(t); let submits = 0, queries = 0
+  const callbacks = { submit: async () => { submits++; return {status:'PENDING',providerRequestId:'p1',resumeAfterSeconds:5} },
+    lookup: async () => { queries++; return { status:'SUCCEEDED',providerRequestId:'p2' } } }
+  const invoke = resume => effect(store, { resume, now: () => 6000 }).invokeAsync('job', {}, callbacks)
+  await assert.rejects(invoke(null), /SKILL_EFFECT_SUSPENDED/)
+  await assert.rejects(invoke(null), /SKILL_RESULT_UNKNOWN/)
+  const saved = store.read('effect-job-' + skillHash('job').slice(0,12))
+  const remote = { status:'ACCEPTED',providerRequestId:'p1',bindingRevision:'1',effectSha256:saved.effectDigest,resumeAt:5000 }
+  await assert.rejects(invoke({ allowedWork: [], effects:{job:remote} }), /SKILL_RESULT_UNKNOWN/)
+  await assert.rejects(invoke({ allowedWork:['QUERY_EFFECT'],effects:{job:remote} }), /SKILL_EFFECT_CONFLICT/)
+  assert.equal(submits,1); assert.equal(queries,1)
+})
+
+test('async effect: failed job survives lost terminal report without repeating submit or lookup', async t => {
+  const { store, options } = setup(t)
+  let submits = 0, reports = 0
+  const callbacks = { submit: async () => { submits++; return {status:'FAILED',providerRequestId:'p1'} },
+    lookup: async () => assert.fail('terminal job should not be queried') }
+  const report = async (_id, body) => {
+    assert.equal(body.status, 'FAILED'); assert.equal(body.providerRequestId, 'p1')
+    if (++reports === 1) throw Error('reply lost')
+    return { schemaVersion:1, disposition:'KNOWN', status:'FAILED', providerRequestId:'p1', resultDigest:null }
+  }
+  await assert.rejects(effect(store,{report}).invokeAsync('job',{},callbacks), /reply lost/)
+  const recovered = effect(new SkillExecutionStore(options),{report,mayStart:()=>false})
+  assert.deepEqual(await recovered.invokeAsync('job',{},callbacks), {status:'FAILED',providerRequestId:'p1'})
+  assert.equal(submits,1); assert.equal(reports,2)
+})

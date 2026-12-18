@@ -5,7 +5,7 @@ import { openAsBlob } from 'node:fs'
 import { resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { NATIVE_PROGRAM_POLICY, executeSkill, parseSkillCommand, skillDigest, skillId, skillSha } from './skill-executor.mjs'
-import { SkillExecutionStore, validateSkillInputReceipts } from './skill-execution-store.mjs'
+import { EffectSuspended, SkillEffects, SkillExecutionStore, validateSkillInputReceipts } from './skill-execution-store.mjs'
 import { nativePositiveLong } from './conversation-native.mjs'
 import { parseSkillJson, validateSkillData } from './skill-manifest.mjs'
 const BASE = '/internal/agent/executions'
@@ -20,7 +20,8 @@ export function skillCommandFromWire(value) {
   return parseSkillCommand({ ...command, snapshotDigest: snapshotSha256 })
 }
 const effectRequest = body => ({ effectSha256: body.effectDigest, providerBindingRevision: body.providerBindingRevision,
-  ...(Object.hasOwn(body, 'status') ? { status: body.status, providerRequestId: body.providerRequestId, resultSha256: body.resultDigest } : {}) })
+  ...(Object.hasOwn(body, 'status') ? { status: body.status, providerRequestId: body.providerRequestId, resultSha256: body.resultDigest,
+    ...(body.resumeAfterSeconds == null ? {} : { resumeAfterSeconds: body.resumeAfterSeconds }) } : {}) })
 const effectReceipt = value => {
   const keys = ['schemaVersion', 'disposition', 'status', 'providerRequestId', 'resultSha256']
   if (!object(value) || Object.keys(value).length !== keys.length || !keys.every(key => Object.hasOwn(value, key)) ||
@@ -38,7 +39,7 @@ const resultReceipt = value => {
 // Existing recovery timing, also used for command-local transport/authority/environment
 // failures. Never grant a new execution, rewrite UNKNOWN or expire accepted work.
 const deferredRecoveryCodes = new Set(['SKILL_RESULT_UNKNOWN', 'SKILL_TRANSPORT_UNKNOWN', 'SKILL_INPUT_READ_UNCERTAIN',
-  'SKILL_API_RESPONSE_UNCONFIRMED', 'SKILL_DOMAIN_COMMIT_UNCONFIRMED', 'SKILL_DOMAIN_AWAITING_FENCE', 'TYPED_INSPECTION_ENGINE_STATE_BINDING_CONFLICT',
+  'SKILL_API_RESPONSE_UNCONFIRMED', 'SKILL_EFFECT_REPORT_UNCONFIRMED', 'SKILL_EFFECT_CONFLICT', 'SKILL_DOMAIN_COMMIT_UNCONFIRMED', 'SKILL_DOMAIN_AWAITING_FENCE', 'TYPED_INSPECTION_ENGINE_STATE_BINDING_CONFLICT',
   'NATIVE_EXECUTION_ADAPTER_BINDING_CONFLICT', 'NATIVE_EXECUTION_RECOVERY_ENVIRONMENT_CHANGED'])
 const engineTerminalCodes = new Set(['NATIVE_EXECUTION_TURN_FAILED', 'NATIVE_EXECUTION_TURN_INTERRUPTED'])
 const sourceKinds = new Set(['WORKSPACE_VERSION', 'TASK_LINKED_WORKSPACE_VERSION', 'CURRENT_CONVERSATION_ASSET', 'EXECUTION_RESULT', 'FORMAL_ARTIFACT'])
@@ -222,7 +223,10 @@ export class SkillConversationLane extends SkillUsageDelivery {
   nextRecoveryAt() {
     let at = Infinity
     for (const command of this.pendingCommands()) {
-      at = Math.min(at, this.unknownRetries.get(command.executionId)?.nextAt ?? this.now() + 3000)
+      const retry = this.unknownRetries.get(command.executionId)
+      // Backend scheduled notification is primary; allow an extra five seconds
+      // before a local, inbox-free recovery if the notification went missing.
+      at = Math.min(at, retry?.code === 'SUSPENDED' ? retry.nextAt + 5000 : retry?.nextAt ?? this.now() + 3000)
     }
     for (const item of this.pendingUsage) at = Math.min(at,
       this.usageRetries.get(item.endpoint ? `${item.endpoint}:${item.command.executionId}` : item.command.executionId)?.nextAt ?? this.now() + 3000)
@@ -300,6 +304,11 @@ export class SkillConversationLane extends SkillUsageDelivery {
             await this.process(command)
             this.unknownRetries.delete(command.executionId)
           } catch (error) {
+            if (error instanceof EffectSuspended) {
+              // A targeted work hint can arrive before the local recovery fallback.
+              this.unknownRetries.set(command.executionId, { code: 'SUSPENDED', nextAt: error.nextAt })
+              return
+            }
             const code = error?.code
             if (typeof code !== 'string' || !/^(?:SKILL|MATERIALS|NATIVE|TYPED_INSPECTION)_[A-Z_]{1,80}$/.test(code)
                 || /^(?:SKILL_SESSION_|SKILL_STORE_|SKILL_SCOPE_|SKILL_LANE_CONFIG_|SKILL_API_ORIGIN_)/.test(code)) throw error
@@ -433,9 +442,24 @@ export class SkillConversationLane extends SkillUsageDelivery {
         }
       }
     }
+    const effectPost = async (id, action, body) => {
+      checkLease()
+      const receipt = await this.request(`${path}/effects/${id}/${action}`, 'POST', {
+        executionId: command.executionId, snapshotSha256: command.snapshotDigest, fence, ...effectRequest(body)
+      })
+      checkLease()
+      return effectReceipt(receipt)
+    }
     const ctx = {
       registry: this.registry,
-      runNative: request => { if (typeof this.runNative !== 'function') fail('SKILL_NATIVE_ADAPTER_MISSING'); return this.runNative({ ...request, store, mayStartTurn: !resume || resume.allowedWork.includes('EXECUTE'), checkActive: checkLease, signal: executionAbort.signal, exchangeBusiness, bindInstallation }) },
+      runNative: request => {
+        if (typeof this.runNative !== 'function') fail('SKILL_NATIVE_ADAPTER_MISSING')
+        const mayStart = () => !resume || resume.allowedWork.includes('EXECUTE')
+        const effects = new SkillEffects({ store, resume, checkLease, mayStart, now: () => this.now(),
+          start: (id, body) => effectPost(id, 'start', body), report: (id, body) => effectPost(id, 'result', body) })
+        return this.runNative({ ...request, store, effects, mayStartTurn: mayStart(), checkActive: checkLease,
+          signal: executionAbort.signal, exchangeBusiness, bindInstallation })
+      },
       claimOrResume: async () => {
         const attempted = store.read('attempt')
         // Write before claim; lost lease reply must use resume, not a new claim.
