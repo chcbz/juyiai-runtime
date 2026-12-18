@@ -47,6 +47,7 @@ export function prepareNativeImageInvocation({ store, checkActive, inputRefs = [
       record('TERMINAL', evidence)
     }
     const call = prepareNativeImageCall({ observeBlockingCall: store.observeBlockingCall, operation, model, subjectHome, chatProvider, configReadback, fetchFn, inputs,
+      observeTiming: timing => store.write('native-image-timing', timing),
       reserveOnce() {
         checkActive()
         // One image effect per execution, not per model call ID or output filename.
@@ -76,5 +77,18 @@ export function prepareNativeImageInvocation({ store, checkActive, inputRefs = [
       if (invocationId && !terminalAttempted) complete(unknownEvidence)
       throw error
     }
+  }
+}
+
+// Keep optional local timings out of usage receipts and result hashes.
+export async function persistTimedImage(store, persist) {
+  const start = performance.now()
+  let ok = false
+  try {
+    const result = await persist()
+    ok = true
+    return result
+  } finally {
+    try { store.write('native-image-storage-timing', { ok, durationMs: Math.round(performance.now() - start) }) } catch {}
   }
 }

@@ -119,3 +119,27 @@ test('metered reservation records the actual source reference without promoting 
   // yet a generic capture protocol or permission to claim complete quantity coverage.
   assert.equal(Object.hasOwn(pendingProviderUsage(store)[0].payload.observation, 'costRouteReference'), false)
 })
+
+test('image timing is local, content-free and independent of the result and usage journal', async t => {
+  const { request, store } = fixture(t)
+  const invoke = prepareNativeImageInvocation({ ...request, fetchFn: async url => response(url) })
+  assert.deepEqual(await invoke({ prompt: 'private fixture' }), png)
+  const timing = store.read('native-image-timing')
+  assert.equal(timing.phase, 'complete')
+  assert.equal(timing.status, 200)
+  for (const key of ['headersMs','firstChunkMs','firstPayloadMs','transferMs','processingMs','jsonMs','totalMs']) {
+    assert.ok(Number.isSafeInteger(timing[key]) && timing[key] >= 0)
+  }
+  assert.ok(timing.receivedBytes > png.length)
+  assert.doesNotMatch(JSON.stringify(timing), /private|fixture|image-req|b64_json/)
+})
+
+test('diagnostics write failure cannot discard a charged result', async t => {
+  const { request, store } = fixture(t)
+  const write = store.write.bind(store)
+  store.write = (key, value) => {
+    if (key === 'native-image-timing') throw new Error('unavailable')
+    return write(key, value)
+  }
+  assert.deepEqual(await prepareNativeImageInvocation({ ...request, fetchFn: async url => response(url) })({ prompt: 'test' }), png)
+})

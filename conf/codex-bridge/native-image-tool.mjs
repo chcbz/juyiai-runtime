@@ -3,7 +3,7 @@
 import { skillDigest, skillSha, NATIVE_CAPABILITY_POLICY, NATIVE_SKILL_SCRIPT_POLICY } from './skill-executor.mjs'
 import { assertFileAuthConfig } from './model-auth.mjs'
 import { nativeImagesEndpoint } from './native-image-transport.mjs'
-import { prepareNativeImageInvocation } from './native-image-invocation.mjs'
+import { prepareNativeImageInvocation, persistTimedImage } from './native-image-invocation.mjs'
 
 const fail = (code, recoverableToolError = false) => { throw Object.assign(new Error(code), { code, recoverableToolError }) }
 const label = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(value)
@@ -111,7 +111,7 @@ export function nativeImageToolPolicy({ operation, settings, chatProvider, confi
       const invoke = prepareNativeImageInvocation({ operation, model: settings.model, pricing: settings, childRouteSha256: nativeImageRouteDigest(operation, settings, chatProvider), subjectHome,
         chatProvider, configReadback: configReadback(), fetchFn, inputRefs: args.inputRefs, checkActive: active, store })
       const bytes = await invoke({ prompt: args.prompt, quality: args.quality, signal })
-      return await session.stageHostImage(ctx, bytes)
+      return await persistTimedImage(store, () => session.stageHostImage(ctx, bytes))
     } catch (error) {
       if (['NATIVE_IMAGE_INPUT_INVALID', 'SKILL_INPUT_SNAPSHOT_INVALID', 'NATIVE_IMAGE_PROMPT_INVALID', 'NATIVE_IMAGE_ALREADY_STARTED'].includes(error.code)) fail(error.code, true)
       if (error.code?.startsWith('MODEL_AUTH_')) fail('NATIVE_IMAGE_CONFIG_INVALID')

@@ -140,6 +140,7 @@ for (const kind of ['TASK', 'PRIVATE']) for (const op of ['generate', 'edit']) t
   const result = await runNativeExecution({ command, store, entries: [], inputs, checkActive() {}, profileRuntime, capability:imageCapability(nativeImage) })
   assert.equal(posted, 1)
   assert.deepEqual(store.readBlob(result.result.artifacts[0].outputId), png)
+  assert.equal(store.read('native-image-storage-timing').ok, true)
 })
 
 for (const [kind, op] of [['TASK', 'generate'], ['PRIVATE', 'edit']]) test(`${kind} native ${op}: Agent can choose offline processing and stage only the derivative`, async t => {

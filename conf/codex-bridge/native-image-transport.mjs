@@ -31,21 +31,29 @@ export function postNativeImage(url, { headers, body, signal }) {
   })
 }
 
-async function readBoundedJson(response) {
+async function readBoundedJson(response, timing) {
   const reader = response.body?.getReader()
   if (!reader) fail('NATIVE_IMAGE_RESPONSE_INVALID')
   let done = false
   try {
     const chunks = []; let size = 0
+    const started = performance.now()
     while (!done) {
       const part = await reader.read(); done = part.done
       if (!done) {
+        timing.firstChunkMs ??= Math.round(performance.now() - started)
+        if (timing.firstPayloadMs == null && part.value.some(byte => byte > 32)) timing.firstPayloadMs = Math.round(performance.now() - started)
         size += part.value.byteLength
+        timing.receivedBytes = size
         if (size > maxResponseBytes) fail('NATIVE_IMAGE_RESPONSE_INVALID')
         chunks.push(part.value)
       }
     }
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)))
+    timing.transferMs = Math.round(performance.now() - started)
+    timing.phase = 'parse'
+    const parseStart = performance.now()
+    try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size))) }
+    finally { timing.jsonMs = Math.round(performance.now() - parseStart) }
   } finally {
     if (!done) await reader.cancel().catch(() => {})
     reader.releaseLock()
@@ -67,7 +75,7 @@ export function nativeImagesEndpoint(operation, chatProvider, configReadback) {
  * or URLs from the model. reserveOnce must atomically reserve the authorized
  * invocation and return true only for its first dispatch, including after restart. */
 export function prepareNativeImageCall({ operation, model, subjectHome, chatProvider, configReadback,
-  inputs = [], fetchFn, reserveOnce, observeResponse, observeBlockingCall }) {
+  inputs = [], fetchFn, reserveOnce, observeResponse, observeBlockingCall, observeTiming }) {
   if (typeof model !== 'string' || !model.trim() || model.length > 128
       || ![fetchFn, reserveOnce, observeResponse].every(fn => typeof fn === 'function')) fail('NATIVE_IMAGE_CONFIG_INVALID')
   const href = nativeImagesEndpoint(operation, chatProvider, configReadback)
@@ -91,27 +99,45 @@ export function prepareNativeImageCall({ operation, model, subjectHome, chatProv
     if (await reserveOnce() !== true) fail('NATIVE_IMAGE_ALREADY_STARTED')
     if (signal?.aborted) fail('NATIVE_IMAGE_CANCELLED')
     const notify = waiting => { try { Promise.resolve(observeBlockingCall?.(waiting)).catch(() => {}) } catch {} }
+    const deadline = AbortSignal.timeout(imageWaitMs)
+    const timing = { phase: 'waiting', receivedBytes: 0 }
     notify(true)
+    const started = performance.now()
     try {
-    let response
-    try {
-      response = await fetchFn(href, {
-        method: 'POST', redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(imageWaitMs), ...(signal ? [signal] : [])]),
-        headers: { Authorization: `Bearer ${key}`, Accept: 'application/json', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model, prompt, ...(quality !== undefined ? { quality } : {}), ...(images.length ? { images } : {}), n: 1, output_format: 'png' })
+      let response
+      try {
+        response = await fetchFn(href, {
+          method: 'POST', redirect: 'error', signal: AbortSignal.any([deadline, ...(signal ? [signal] : [])]),
+          headers: { Authorization: `Bearer ${key}`, Accept: 'application/json', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model, prompt, ...(quality !== undefined ? { quality } : {}), ...(images.length ? { images } : {}), n: 1, output_format: 'png' })
+        })
+      } catch { fail('NATIVE_IMAGE_OUTCOME_UNKNOWN') }
+      timing.headersMs = Math.round(performance.now() - started)
+      timing.status = response.status
+      timing.phase = 'headers'
+      const endpoint = new URL(href)
+      const bytes = await responsePng({ status: response.status, redirected: response.redirected, url: response.url, headers: response.headers,
+        json: async () => {
+          timing.phase = 'transfer'
+          const payload = await readBoundedJson(response, timing)
+          timing.phase = 'receipt'
+          await observeResponse({ providerRequestId: response.headers?.get('x-request-id') ?? null,
+            responseModel: typeof payload?.model === 'string' ? payload.model : null, usage: payload?.usage ?? null })
+          timing.phase = 'decode'
+          return payload
+        }
+      }, endpoint).finally(async () => {
+        if (response.body && !response.bodyUsed) await response.body.cancel().catch(() => {})
       })
-    } catch { fail('NATIVE_IMAGE_OUTCOME_UNKNOWN') }
-    const endpoint = new URL(href)
-    return await responsePng({ status: response.status, redirected: response.redirected, url: response.url, headers: response.headers,
-      json: async () => {
-        const payload = await readBoundedJson(response)
-        await observeResponse({ providerRequestId: response.headers?.get('x-request-id') ?? null,
-          responseModel: typeof payload?.model === 'string' ? payload.model : null, usage: payload?.usage ?? null })
-        return payload
-      }
-    }, endpoint).finally(async () => {
-      if (response.body && !response.bodyUsed) await response.body.cancel().catch(() => {})
-    })
-    } finally { notify(false) }
+      timing.phase = 'complete'
+      return bytes
+    } finally {
+      notify(false)
+      timing.totalMs = Math.round(performance.now() - started)
+      timing.cancelled = signal?.aborted === true
+      timing.timedOut = deadline.aborted && !timing.cancelled
+      if (timing.transferMs != null) timing.processingMs = Math.max(0, timing.totalMs - timing.headersMs - timing.transferMs)
+      try { observeTiming?.(timing) } catch {} // diagnostics never change the paid outcome
+    }
   }
 }

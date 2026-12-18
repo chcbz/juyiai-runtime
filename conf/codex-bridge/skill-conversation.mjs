@@ -520,9 +520,18 @@ export class SkillConversationLane extends SkillUsageDelivery {
           // Older persisted artifacts have no displayName and keep their stable fallback.
           form.set('file', await openAsBlob(blob.path, { type: artifact.contentMimeType }), artifact.displayName || artifact.outputId)
           for (const [key, value] of Object.entries({ version: String(fence.version), token: fence.token, sha256: artifact.sha256, byteLength: artifact.byteLength })) form.set(key, value)
-          const staged = await this.request(`${path}/outputs/${artifact.outputId}/content`, 'POST', form, [200, 201])
-          if (staged.outputId !== artifact.outputId || staged.sha256 !== artifact.sha256 || staged.byteLength !== artifact.byteLength
-              || !['STAGED', 'COMMITTED'].includes(staged.state)) fail('SKILL_STAGE_UNCONFIRMED')
+          const uploadStart = performance.now()
+          let confirmed = false
+          try {
+            const staged = await this.request(`${path}/outputs/${artifact.outputId}/content`, 'POST', form, [200, 201])
+            if (staged.outputId !== artifact.outputId || staged.sha256 !== artifact.sha256 || staged.byteLength !== artifact.byteLength
+                || !['STAGED', 'COMMITTED'].includes(staged.state)) fail('SKILL_STAGE_UNCONFIRMED')
+            confirmed = true
+          } finally {
+            if (artifact.contentMimeType === 'image/png') {
+              try { store.write('image-upload-timing-' + artifact.sha256, { confirmed, durationMs: Math.round(performance.now() - uploadStart) }) } catch {}
+            }
+          }
         }
       },
       recoverCommittedResult: async (_command, descriptor, manifest) => {

@@ -4,6 +4,7 @@ import { persistFixedOutput } from './fixed-output.mjs'
 // Composition boundary for installed host capabilities. Selection is based on the
 // immutable installed package and operator grant, never on its marketplace name.
 import { hostJobAdapter } from './native-host-job.mjs'
+import { persistTimedImage } from './native-image-invocation.mjs'
 import { imageAdapter } from './native-image-adapter.mjs'
 const adapters = [imageAdapter]
 export const installedCapability = (descriptor, settings) => adapters.find(a => a.matches(descriptor, settings))
@@ -46,7 +47,8 @@ export async function runDirectCapability(request, context) {
     }
     if (!mayStartTurn || !adapter?.direct) throw new Error('Missing direct adapter')
     const bytes = await adapter.direct(request, context)
-    return await persistFixedOutput(request, bytes, 'capability-output')
+    const persist = () => persistFixedOutput(request, bytes, 'capability-output')
+    return adapter === imageAdapter ? await persistTimedImage(store, persist) : await persist()
   } catch (error) {
     checkActive()
     if (asynchronous && (error instanceof EffectSuspended || /^SKILL_(?:RESULT_UNKNOWN|TRANSPORT_UNKNOWN|SESSION_CHANGED|LEASE_UNCERTAIN|API_RESPONSE_UNCONFIRMED|EFFECT_|STORE_)/.test(error?.code))) throw error
