@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import shutil
 from http.server import BaseHTTPRequestHandler
 
@@ -286,6 +287,89 @@ def render_job(config, verb, data, inspect):
     return path
 
 
+# One serialized private producer/browser. The socket listener only persists
+# admission and reads receipts. Queue loss never grants another write attempt.
+_owner_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='owner-job')
+_owner_active = {}
+
+
+def owner_job(config, verb, data, inspect, invoke=driver):
+    require(config.get('allowOwnerJobs') is True and not config.get('allowDirectRender'))
+    require(verb in ('submit','lookup') and set(data)=={'providerRequestId','operation','destinationSha256','input'})
+    step, args, key = data['operation'],data['input'],data['providerRequestId']
+    require(step in ('owner.render','owner.publish'))
+    render = step=='owner.render'
+    fields = {'operation','sourceSha','publicationSha','mid','deadline'}
+    require(set(args)==fields | (({'content'} if verb=='submit' else set()) if render else {'materialSha'}))
+    op = args['operation']
+    require(sha(op) and sha(args['sourceSha']) and sha(args['publicationSha']))
+    require(key==digest((step+':'+op).encode()) and args['mid']==config['mid'])
+    require(args['publicationSha']==data['destinationSha256']==config['publicationSha'])
+    require(type(args['deadline']) is int and now()<args['deadline']<=config['until'])
+    if not render:
+        require(sha(args['materialSha']))
+    elif verb=='submit':
+        require(digest(args['content'].encode())==args['sourceSha'])
+    root=private(Path(config['state']),True)
+    intent=root/(key+'.intent')
+    done=root/(key+'.done')
+    binding={'config':digest(encode(config)), 'input':{k:v for k,v in args.items() if k!='content'}}
+    reply={'providerRequestId':key}
+    pending={**reply,'status':'PENDING','resumeAfterSeconds':15 if render else 60}
+    # Bound transient state to the single worker and its waiting requests.
+    for old,future in list(_owner_active.items()):
+        if future.done():
+            del _owner_active[old]
+    if intent.exists():
+        require(json.loads(private(intent).read_bytes())==binding)
+        # Repeated submissions are reads. An unfinished publication is reconciled
+        # only via the original publisher's submit/click evidence, never by retry.
+        verb='lookup'
+    elif verb=='submit':
+        require(not done.exists())
+        if render:
+            require(not (root/op).exists())
+        else:
+            require(config.get('allowPublicSubmission') is True)
+            render_key=digest(('owner.render:'+op).encode())
+            original=json.loads(private(root/(render_key+'.intent')).read_bytes())
+            require(original=={'config':binding['config'],'input':{k:args[k] for k in fields}})
+            made=json.loads(private(root/(render_key+'.done')).read_bytes())
+            require(made['providerRequestId']==render_key and made['status']=='SUCCEEDED'
+                    and made['result']['status']=='READY' and made['result']['materialSha']==args['materialSha'])
+        require(len(_owner_active)<16)
+        store(intent,binding)
+    else:
+        # An older sealed job can only be reconciled, never resubmitted.
+        require(not render and (root/op/'submit.json').is_file())
+    active=_owner_active.get(key)
+    if active is not None and not active.done():
+        return pending
+    if done.exists():
+        result=json.loads(private(done).read_bytes())
+        require(result['providerRequestId']==key)
+        return result
+    if render and verb=='lookup':
+        return {**reply,'status':'FAILED'}
+    require(len(_owner_active)<16)
+    action='render' if render else verb
+    def run():
+        try:
+            with (root/'lock').open('ab') as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+                require(load_config()==config)
+                result=handle(config,action,args,inspect,invoke)
+                if result['status'] in ('READY','PUBLIC','REJECTED'):
+                    store(done,{**reply,'status':'SUCCEEDED','result':result})
+        except Exception as error:
+            # Render has no external write. A publish timeout is NEVER a rejection.
+            print('owner job',type(error).__name__,file=sys.stderr,flush=True)
+            if render and not done.exists():
+                store(done,{**reply,'status':'FAILED'})
+    _owner_active[key]=_owner_worker.submit(run)
+    return pending
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -298,7 +382,8 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             config = load_config()
             if self.path.startswith('/v1/jobs/'):
-                result = render_job(config,self.path[9:],data,inspect)
+                handler = owner_job if data.get('operation') in ('owner.render','owner.publish') else render_job
+                result = handler(config,self.path[9:],data,inspect)
                 if isinstance(result, Path):
                     with result.open('rb') as stream:
                         streaming = True
@@ -310,6 +395,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 reply = encode(result)
             else:
+                require(not config.get('allowOwnerJobs') and not config.get('allowDirectRender'))
                 require(self.path in ('/v1/render','/v1/submit','/v1/lookup'))
                 with (private(Path(config['state']), True)/'lock').open('ab') as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

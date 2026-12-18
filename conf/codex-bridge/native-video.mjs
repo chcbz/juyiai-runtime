@@ -1,7 +1,8 @@
 // Owner only. Never expose the local producer, upload session or claim to a model.
 import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
-import { socketIdentity,local } from './native-message.mjs'
+import { exchangeJob } from './native-host-job.mjs'
+import { socketIdentity } from './native-message.mjs'
 import { readNativeSkillSubjectConfig } from './native-skill-config.mjs'
 import { skillDigest,skillHash,skillId,skillSha } from './skill-executor.mjs'
 
@@ -24,17 +25,24 @@ export async function anonymousWork({bvid,aid,mid,title},get=fetch) {
 export async function videoStep({selection,until,post,adapter,current,verify=anonymousWork}) {
   const guard=deadline=>need(current() && Date.now()<Math.min(deadline,until))
   guard(until)
-  const jobs=await post('take',selection)
+  const jobs=await post('jobs',selection)
   need(Array.isArray(jobs) && jobs.length<=1)
   if (!jobs.length)return
   const {operation,sourceSha,content,claim,materialSha,phase,deadline}=jobs[0]
   need(skillSha(operation) && skillSha(sourceSha) && typeof claim==='string' && claim.length===36 && Number.isSafeInteger(deadline))
   guard(deadline)
   const base={operation,sourceSha,mid:selection.mid,publicationSha:selection.publicationSha,deadline:Math.min(deadline,until)}
-  async function call(verb,args) {
+  async function call(step,submit,args) {
     guard(deadline)
-    const result=await adapter(verb,{...base,...args})
+    const providerRequestId=skillHash(`${step}:${operation}`)
+    const response=await adapter({providerRequestId, operation:step, destinationSha256:base.publicationSha,
+      input:{...base,...args}},submit)
     guard(deadline)
+    need(response?.providerRequestId===providerRequestId)
+    if(response.status==='PENDING')return null
+    if(response.status==='FAILED' && step==='owner.render')return {status:'REJECTED'}
+    need(response.status==='SUCCEEDED')
+    const result=response.result
     need(result?.operation===operation && result.sourceSha===sourceSha && result.mid===base.mid)
     return result
   }
@@ -43,18 +51,21 @@ export async function videoStep({selection,until,post,adapter,current,verify=ano
     const reply=await post(verb,{selection,operation,claim,materialSha:digest,bvid})
     need(reply?.phase===({seal:'CHECK',public:'PUBLIC',reject:'REJECTED'})[verb])
   }
-  if (phase==='QUEUED') {
-    need(!materialSha && typeof content==='string' && content.trim() && skillHash(content)===sourceSha)
-    const made=await call('render',{content})
+  if (phase==='QUEUED' || phase==='PREPARING') {
+    const start=phase==='QUEUED'
+    need(!materialSha && (start ? typeof content==='string' && content.trim() && skillHash(content)===sourceSha : content==null))
+    const made=await call('owner.render',start,start?{content}:{})
+    if(!made)return
     if (made.status==='REJECTED')return update('reject',null)
     need(made.status==='READY' && skillSha(made.materialSha) && made.preflight===true && made.rightsCleared===true && made.aiDeclared===true)
     // Compare-and-set BEFORE the first write. Even a lost response leads only to lookup.
     await update('seal',made.materialSha)
-    await call('submit',{materialSha:made.materialSha})
+    await call('owner.publish',true,{materialSha:made.materialSha})
     return
   }
   need(phase==='CHECK' && content==null && skillSha(materialSha))
-  const work=await call('lookup',{materialSha})
+  const work=await call('owner.publish',false,{materialSha})
+  if(!work)return
   need(work.materialSha===materialSha)
   if(work.status==='REJECTED')return update('reject',materialSha)
   if(work.status!=='PUBLIC')return
@@ -100,7 +111,7 @@ async function run(state,register) {
     need(await post('bind',{selection,until})===true && current())
     return
   }
-  const adapter=(verb,args)=>local(socket,verb,args,AbortSignal.timeout(Math.max(1,Math.min(args.deadline-Date.now(),verb==='lookup'?130000:900000))))
+  const adapter=(job,submit)=>exchangeJob(socket,job,submit,AbortSignal.timeout(Math.max(1,Math.min(job.input.deadline-Date.now(),8000))))
   await videoStep({selection,until,current,adapter,post})
 }
 // A hint is lossy, not an execution grant. A missed hint is retried by order review.

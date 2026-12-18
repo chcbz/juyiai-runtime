@@ -139,6 +139,65 @@ class Adapter(unittest.TestCase):
         with self.assertRaises(ValueError):
             mod.exchange(config,dict(self.base,verb='review',proof=self.proof))
 
+    def test_owner_jobs_resume_after_lost_ack_and_never_repeat_publish(self):
+        import threading
+        def request(step, **extra):
+            return dict(providerRequestId=ad.digest((step+':'+self.op).encode()),operation=step,
+                        destinationSha256=self.base['publicationSha'],input=dict(self.base,**extra))
+        def call(verb,data):
+            return ad.owner_job(self.config,verb,data,self.inspect,self.driver)
+        def finish(data):
+            ad._owner_active[data['providerRequestId']].result(timeout=5)
+            for path in self.root.rglob('*'):
+                if path.is_file(): path.chmod(0o600)
+        prepare=request('owner.render',content='brief')
+        lookup=request('owner.render')
+        with self.assertRaises(ValueError): call('submit',prepare)
+        self.config.update(allowOwnerJobs=True,allowDirectRender=True)
+        with self.assertRaises(ValueError): call('submit',prepare)
+        self.config['allowDirectRender']=False
+        gate=threading.Event()
+        def produce(*args):
+            gate.wait(3)
+            return self.proof
+        with patch.object(ad,'load_config',return_value=self.config),patch.object(ad,'produce',side_effect=produce) as producer:
+            try:
+                self.assertEqual('PENDING',call('submit',prepare)['status'])
+                self.assertEqual('PENDING',call('lookup',lookup)['status'])
+            finally: gate.set()
+            finish(prepare)
+            made=call('lookup',lookup)
+            self.assertEqual('READY',made['result']['status'])
+            self.assertEqual(made,call('submit',prepare))
+            producer.assert_called_once()
+            with self.assertRaises(ValueError):call('submit',request('owner.publish',materialSha='e'*64))
+            publish=request('owner.publish',materialSha=made['result']['materialSha'])
+            ad.store(self.root/self.op/'click.json',publish['input'])
+            self.lost=True
+            self.assertEqual('PENDING',call('submit',publish)['status'])
+            finish(publish)
+            self.assertEqual(['submit'],self.calls)
+            self.assertEqual('PENDING',call('submit',publish)['status'])
+            finish(publish)
+            self.assertEqual('PUBLIC',call('lookup',publish)['result']['status'])
+            self.assertEqual(['submit','lookup'],self.calls)
+            with self.assertRaises(ValueError):call('lookup',request('owner.publish',materialSha='a'*64))
+
+    def test_owner_interruption_never_restarts_render_or_grants_submission(self):
+        self.config.update(allowOwnerJobs=True,allowPublicSubmission=False)
+        key=ad.digest(('owner.render:'+self.op).encode())
+        intent=self.root/(key+'.intent')
+        ad.store(intent,{'config':ad.digest(ad.encode(self.config)), 'input':self.base})
+        intent.chmod(0o600)
+        job=dict(operation='owner.render',input=self.base,destinationSha256=self.base['publicationSha'],providerRequestId=key)
+        with patch.object(ad,'produce') as producer:
+            self.assertEqual('FAILED',ad.owner_job(self.config,'lookup',job,self.inspect)['status'])
+            self.assertEqual('FAILED',ad.owner_job(self.config,'submit',dict(job,input=dict(self.base,content='brief')),self.inspect)['status'])
+            producer.assert_not_called()
+        job.update(operation='owner.publish',providerRequestId=ad.digest(('owner.publish:'+self.op).encode()),input=dict(self.base,materialSha='e'*64))
+        with self.assertRaises(ValueError):ad.owner_job(self.config,'submit',job,self.inspect)
+        self.assertFalse((self.root/(job['providerRequestId']+'.intent')).exists())
+
     def test_direct_jobs_never_publish_or_replay_interrupted_render(self):
         job = dict(operation='media.render',providerRequestId=self.op,destinationSha256=self.config['publicationSha'])
         with self.assertRaises(ValueError): ad.render_job(self.config,'submit',dict(job,text='brief'),self.inspect)

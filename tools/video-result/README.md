@@ -8,6 +8,12 @@
 - `/etc/cyf/video-result.json` 及上级目录须 root 所有、非 root 不可写。配置文件只让服务读取。字段 `mid`（本人字符串）、`publicationSha`（工具发布摘要）、`until`（毫秒），`state/inputs/exports` 为三个不同的持久私有目录（isp 0700），`node/modules/font/ffmpeg/playwright/session` 为固定绝对路径，`prepare/review` 均指向随附 `preparation`，`publisher` 指向随附同名可执行文件。禁止从简报读取路径。仅使用已获授权的隔离服务，禁止模型或其他租户访问这些目录。不要在任务区存放生产去重记录。上线前须配置状态备份、素材清理及恢复时的只查原稿处理。
 - 本人 Runtime 的主体配置 `nativeVideo` 需同样的 `mid/publicationSha/until`，另有 `socket=/run/cyf-video-result/owner.sock`，`creator/publisher` 分别固定本人当前 `video-create/bilibili-publish` 的 `{installationId,packageSha256}`。保留独立 `message-send` 渠道配置。API 需单独上线迁移 `agent-video-result-v1.sql`，完成前保持 `jia.agent.native-video.enabled=false`。仅发布技能包不会启用能力。
 
+## 授权成果异步宿主
+
+升级顺序：先后端，核对原在途 RENDER/CHECK 并停止旧消费者，再更新独立宿主及 Runtime，重新登记设备。宿主配置 `allowOwnerJobs:true`，不得同时启用 `allowDirectRender`，默认禁投 `allowPublicSubmission:false`。异步模式拒绝旧同步入口。直连制片须独立实例、状态和 socket，不能配置为投稿入口。后端订单与 host 的授权期限、版本、账号、素材摘要须匹配；旧 RENDER 不自动迁移。
+
+受控适配器使用 `/v1/jobs/submit` 或 `/v1/jobs/lookup`，operation 为 `owner.render` 或 `owner.publish`，providerRequestId 为 SHA-256(步骤名 + 冒号 + 原订单 operation)，destinationSha256 为授权发布版本，input 携带原始绑定。仅首次制片带正文。宿主单线程串行处理，最多 16 个在途请求，超过容量不受理。受理凭据落盘后才排队。已完成可回读；宿主中断会丢失尚未完成的内存工作，制片返回失败，不自动重做。投稿结果不明只核对原稿，缺证据不得补投，可能等到订单到期。需保留状态目录、原始配置和提交凭据；此协议不保证断电后继续渲染。禁投时测试应在登记投稿意图之前被拒绝。
+
 ## 新订阅：供稿直接制片
 
 `content-research` 的 broadcast 成果由事项交给内置制片模块。`prepare/review` 都指向 `preparation`，`editorial.edgeTts` 指向已授权 CLI；宿主在已有账号、工具版本和截止时间范围内配置一次 `editorial.program`。下面只是测试示例，发布分区和声明由账号本人确定：

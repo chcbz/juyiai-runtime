@@ -18,6 +18,13 @@ function outputStream(socketPath, body, signal, length) {
   })
 }
 
+// Transport only. Selectors and request IDs come from trusted adapters, never the model.
+export async function exchangeJob(socket, job, submit, signal=AbortSignal.timeout(8000)) {
+  const result=await local(socket,submit?'jobs/submit':'jobs/lookup',job,signal)
+  requireJob(result?.providerRequestId===job.providerRequestId && ['PENDING','FAILED','SUCCEEDED'].includes(result.status))
+  return result
+}
+
 export const hostJobAdapter = {
   async asyncDirect(request, context) {
     const { command, entries, store, signal, checkActive } = request
@@ -41,10 +48,9 @@ export const hostJobAdapter = {
     }
     const call = async submit => {
       guard()
-      const result = await local(socket, submit ? 'jobs/submit' : 'jobs/lookup', submit ? {...job,text} : job,
+      const result = await exchangeJob(socket, submit ? {...job,text} : job, submit,
         AbortSignal.any([signal,AbortSignal.timeout(8000)]))
       guard()
-      requireJob(result?.providerRequestId === providerRequestId)
       if (result.status === 'FAILED') return {status:'FAILED',providerRequestId}
       if (result.status === 'PENDING') return {status:'PENDING',providerRequestId,resumeAfterSeconds:result.resumeAfterSeconds}
       requireJob(result.status === 'SUCCEEDED' && skillSha(result.sha256) && result.mime === grant.mime &&
