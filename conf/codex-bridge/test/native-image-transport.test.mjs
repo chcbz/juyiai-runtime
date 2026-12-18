@@ -21,8 +21,8 @@ function fixture(t, overrides = {}) {
     }, ...overrides }
   return { events, args }
 }
-function imageResponse(url, image = png.toString('base64')) {
-  const res = new Response(JSON.stringify({ model: 'image-model', usage: { total_tokens: 42 }, data: [{ b64_json: image }] }),
+function imageResponse(url, image = png.toString('base64'), metadata = {}) {
+  const res = new Response(JSON.stringify({ model: 'image-model', usage: { total_tokens: 42 }, data: [{ b64_json: image, ...metadata }] }),
     { headers: { 'Content-Type': 'application/json', 'X-Request-ID': 'provider-fixture' } })
   Object.defineProperty(res, 'url', { value: url })
   return res
@@ -98,4 +98,24 @@ test('external wait brackets only a reserved provider call; display transport ne
   assert.deepEqual(waits, [])
   await assert.rejects(prepareNativeImageCall({ ...args, fetchFn: async () => { throw Error('unavailable') } })({prompt:'draw'}))
   assert.deepEqual(waits, [true, false])
+})
+
+test('opaque edit state is discarded and cannot change the single PNG or usage receipt', async t => {
+  for (const extra of [{}, { generation_id: 'fixture-id' }]) {
+    const { args, events } = fixture(t, { fetchFn: async url => imageResponse(url, undefined,
+      { ...extra, encrypted_edit_state: 'opaque-fixture' }) })
+    const call = prepareNativeImageCall(args)
+    assert.deepEqual(await call({ prompt: 'draw' }), png)
+    assert.deepEqual(events, ['reserve', { providerRequestId: 'provider-fixture', responseModel: 'image-model', usage: { total_tokens: 42 } }])
+    await assert.rejects(call({ prompt: 'draw' }), { code: 'NATIVE_IMAGE_ALREADY_STARTED' })
+  }
+})
+
+test('edit state does not authorize other fields, invalid metadata or malformed PNGs', async t => {
+  for (const extra of [{ encrypted_edit_state: '' }, { encrypted_edit_state: null }, { encrypted_edit_state: {} },
+    { generation_id: 1 }, { url: 'https://elsewhere.invalid/' }, { output_id: 'fake' }, { b64_json: 'bm90LXBuZw==' }]) {
+    const { args } = fixture(t, { fetchFn: async url => imageResponse(url, undefined,
+      { encrypted_edit_state: 'opaque-fixture', ...extra }) })
+    await assert.rejects(prepareNativeImageCall(args)({ prompt: 'draw' }), { code: 'CONTROLLED_IMAGE_RESPONSE_INVALID' })
+  }
 })

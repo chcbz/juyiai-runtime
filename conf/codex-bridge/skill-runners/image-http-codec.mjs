@@ -31,12 +31,13 @@ export const responsePng = async (response, endpoint) => {
   }
   if (!object(payload) || !Array.isArray(payload.data) || payload.data.length !== 1
       || !object(payload.data[0])
-      || !['b64_json', 'b64_json,generation_id'].includes(Object.keys(payload.data[0]).sort().join(','))
-      || (Object.hasOwn(payload.data[0], 'generation_id')
-        && (typeof payload.data[0].generation_id !== 'string' || !payload.data[0].generation_id))) {
+      || !Object.hasOwn(payload.data[0], 'b64_json')
+      || Object.keys(payload.data[0]).some(key => key !== 'b64_json' && (
+        !['generation_id', 'encrypted_edit_state'].includes(key)
+        || typeof payload.data[0][key] !== 'string' || !payload.data[0][key]))) {
     fail('CONTROLLED_IMAGE_RESPONSE_INVALID', 'controlled image Provider response must contain exactly one base64 image')
   }
-  // Provider generation_id is opaque metadata, never an output/command identity.
+  // Discard opaque provider metadata; never persist edit state or use it as an identity.
   return decodeCanonicalPng(payload.data[0].b64_json)
 }
 
