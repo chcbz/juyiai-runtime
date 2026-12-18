@@ -217,8 +217,15 @@ export class SkillExecutionStore {
   }
   async materializeInput(input, openStream, checkActive) {
     if (!skillId(input?.inputRef) || !this.command.inputRefs.includes(input.inputRef)) fail('SKILL_INPUT_SNAPSHOT_INVALID')
-    const directory = resolve(this.directory, 'inputs'); privateDirectory(directory)
-    const target = resolve(directory, input.inputRef)
+    return this.#materialize('inputs',input.inputRef,input,openStream,checkActive)
+  }
+  async materializeOutput(artifact, openStream, checkActive) {
+    if (!skillId(artifact.outputId) || !skillSha(artifact.sha256)) fail('SKILL_STORE_KEY_INVALID')
+    await this.#materialize('outputs',artifact.outputId,artifact,openStream,checkActive)
+  }
+  async #materialize(area, name, input, openStream, checkActive) {
+    const directory = resolve(this.directory, area); privateDirectory(directory)
+    const target = resolve(directory, name)
     checkActive()
     if (existsSync(target)) { verifyPrivateBlob(target, input); return { ...input, path: target } }
     // Partial downloads stay outside the mounted input view and never become

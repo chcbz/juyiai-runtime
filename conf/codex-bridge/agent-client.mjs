@@ -4312,6 +4312,7 @@ export const bindMeasuredSkillSession = (state, binding) => {
           const settings = state.profile.nativeImage ?? validateNativeImageSettings(subjectConfig()?.nativeImage)
           // Reuse verified provider configuration; no thread/start or turn/start.
           if (direct) return runDirectCapability(request, { settings, chatProvider, subjectHome: state.profile.codexHome,
+            jobGrant: subjectConfig()?.directJobs?.[request.entries[0]?.descriptor?.skillInstallationId],
             fetchFn: globalThis.fetch, configReadback: async () => (state.appServerAdapter ?? await state.ensureAppServer?.())?.readback?.config })
           const bound = bindInstalledCapability(request, {settings, chatProvider, parentProfile:state.profile,
             configReadback:() => state.appServerAdapter?.readback?.config, subjectHome:state.profile.codexHome, fetchFn:globalThis.fetch})

@@ -3,6 +3,7 @@ import { EffectSuspended } from './skill-execution-store.mjs'
 import { persistFixedOutput } from './fixed-output.mjs'
 // Composition boundary for installed host capabilities. Selection is based on the
 // immutable installed package and operator grant, never on its marketplace name.
+import { hostJobAdapter } from './native-host-job.mjs'
 import { imageAdapter } from './native-image-adapter.mjs'
 const adapters = [imageAdapter]
 export const installedCapability = (descriptor, settings) => adapters.find(a => a.matches(descriptor, settings))
@@ -25,7 +26,9 @@ export async function runDirectCapability(request, context) {
         || inputs.length !== command.inputRefs.length || inputs.some((item, i) => item.inputRef !== command.inputRefs[i])
         || skillDigest(parseSkillCommand(command)) !== store.commandDigest
         || store.read('result') || store.read('native-thread') || store.read('program-start')) throw new Error('Invalid direct order')
-    const adapter = installedCapability(entries[0].descriptor, context.settings)
+    const pinned = installedCapability(entries[0].descriptor, context.settings)
+    if (pinned && context.jobGrant) throw new Error('Ambiguous direct grant')
+    const adapter = context.jobGrant ? hostJobAdapter : pinned
     if (adapter?.asyncDirect) {
       asynchronous = true
       // prepare() is local authorization only. Provider writes are reachable exclusively
@@ -38,8 +41,8 @@ export async function runDirectCapability(request, context) {
           return submit()
         }, lookup
       })
-      if (outcome.status !== 'SUCCEEDED' || !Buffer.isBuffer(outcome.bytes)) throw new Error('No authorized result')
-      return await persistFixedOutput(request, outcome.bytes, 'capability-output')
+      if (outcome.status !== 'SUCCEEDED' || (!Buffer.isBuffer(outcome.bytes) && !outcome.artifact)) throw new Error('No authorized result')
+      return await persistFixedOutput(request, outcome.bytes, 'capability-output', outcome.artifact)
     }
     if (!mayStartTurn || !adapter?.direct) throw new Error('Missing direct adapter')
     const bytes = await adapter.direct(request, context)

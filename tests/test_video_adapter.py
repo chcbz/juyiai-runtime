@@ -138,3 +138,31 @@ class Adapter(unittest.TestCase):
         emit('review.json',dict(self.proof,proofSha='0'*64))
         with self.assertRaises(ValueError):
             mod.exchange(config,dict(self.base,verb='review',proof=self.proof))
+
+    def test_direct_jobs_never_publish_or_replay_interrupted_render(self):
+        job = dict(operation='media.render',providerRequestId=self.op,destinationSha256=self.config['publicationSha'])
+        with self.assertRaises(ValueError): ad.render_job(self.config,'submit',dict(job,text='brief'),self.inspect)
+        self.config['allowDirectRender'] = True
+        with self.assertRaises(ValueError): ad.render_job(self.config,'submit',dict(job,text='brief'),self.inspect)
+        self.config['allowPublicSubmission'] = False
+        intent = self.root/('render-'+self.op+'.json')
+        ad.store(intent,dict(binding=ad.digest(ad.encode(self.config)),source=self.base['sourceSha']))
+        intent.chmod(0o600)
+        with patch.object(ad,'produce') as producer:
+            self.assertEqual(ad.render_job(self.config,'lookup',job,self.inspect)['status'],'FAILED')
+            self.assertEqual(ad.render_job(self.config,'submit',dict(job,text='brief'),self.inspect)['status'],'FAILED')
+            producer.assert_not_called()
+        with self.assertRaises(ValueError): ad.render_job(self.config,'output',job,self.inspect)
+        with self.assertRaises(ValueError): ad.render_job(self.config,'submit',dict(job,text='brief',operation='publish'),self.inspect)
+
+    def test_busy_host_refuses_durably_without_starting_an_untracked_worker(self):
+        self.config.update(allowDirectRender=True,allowPublicSubmission=False)
+        job = dict(operation='media.render',providerRequestId=self.op,destinationSha256=self.config['publicationSha'])
+        with (self.root/'lock').open('ab') as busy:
+            ad.fcntl.flock(busy,ad.fcntl.LOCK_EX)
+            self.assertEqual(ad.render_job(self.config,'submit',dict(job,text='brief'),self.inspect)['status'],'FAILED')
+        for path in self.root.glob('render-*.json'): path.chmod(0o600)
+        for path in self.root.glob('render-*.result'): path.chmod(0o600)
+        self.assertEqual(ad.render_job(self.config,'lookup',job,self.inspect)['status'],'FAILED')
+        self.assertEqual(ad.render_job(self.config,'submit',dict(job,text='brief'),self.inspect)['status'],'FAILED')
+        self.assertFalse((self.root/self.op).exists())

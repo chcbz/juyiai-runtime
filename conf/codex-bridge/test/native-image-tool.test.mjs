@@ -366,3 +366,54 @@ test('a pinned async direct adapter propagates suspension, then only looks up th
   const result = await runDirectCapability({...request,mayStartTurn:false,effects:effects({allowedWork:['QUERY_EFFECT'],effects:{direct:remote}})},context)
   assert.equal(result.result.artifacts[0].sha256,skillHash(png)); assert.equal(submitted,1); assert.equal(queried,1); assert.equal(calls.length,0)
 })
+
+test('direct host job: real private socket, durable result across host restart, checked streaming without publish', async t => {
+  const {spawn} = await import('node:child_process')
+  const {once} = await import('node:events')
+  const {fileURLToPath} = await import('node:url')
+  const {unlinkSync,existsSync} = await import('node:fs')
+  const {SkillEffects,EffectSuspended} = await import('../skill-execution-store.mjs')
+  const {local} = await import('../native-message.mjs')
+  const {rootDir,select,scope} = fixture(t,'TASK','generate',false,false,'fixture-render')
+  const socket = resolve(rootDir,'worker.sock')
+  const start = async () => {
+    if (existsSync(socket)) unlinkSync(socket)
+    const p = spawn('/usr/bin/python3',['-IB',fileURLToPath(new URL('../../../tests/host_job_fixture.py',import.meta.url)),rootDir],{stdio:['ignore','pipe','inherit']})
+    t.after(()=>p.kill())
+    assert.equal(String((await Promise.race([once(p.stdout,'data'),once(p,'exit')]))[0]).trim(),'ready')
+    return p
+  }
+  const first = await start()
+  const operation = 'media.render', text = 'fixture-bytes', mime = 'application/octet-stream'
+  const command = parseSkillCommand({...select.command,toolPolicyRef:NATIVE_CAPABILITY_POLICY,
+    parameters:{mode:'capability',operation,text},outputs:{...select.command.outputs,mimeTypes:[mime]}})
+  const store = new SkillExecutionStore({rootDirectory:resolve(rootDir,'async'),scope:{...scope,apiOrigin},command})
+  const jobGrant = {operation, socket, mime, installationId:'installation1',packageSha256:hash,
+    destinationSha256:'b'.repeat(64),maxBytes:200000,until:Date.now()+90000}
+  let remote, starts = 0
+  const invoke = (grant,resume) => runDirectCapability({command,store,entries:select.entries,inputs:[],checkActive(){},
+    signal:AbortSignal.timeout(6000),mayStartTurn:!resume,effects:new SkillEffects({store,resume,checkLease(){},mayStart:()=>!resume,
+      start:async()=>{starts++;return {schemaVersion:1,disposition:'NEW',status:'START_RECORDED',providerRequestId:null,resultDigest:null}},
+      report:async (_,body)=>{
+        remote={status:body.status,providerRequestId:body.providerRequestId,effectSha256:body.effectDigest,bindingRevision:null,resumeAt:Date.now()-1}
+        return {schemaVersion:1,disposition:'KNOWN',status:body.status,providerRequestId:body.providerRequestId,resultDigest:body.resultDigest}
+      }})},{jobGrant:grant})
+  await assert.rejects(invoke({...jobGrant,packageSha256:'c'.repeat(64)},null),/NATIVE_EXECUTION_TURN_FAILED/)
+  assert.equal(starts,0)
+  await assert.rejects(invoke(jobGrant,null),EffectSuspended)
+  const job = {operation,providerRequestId:remote.providerRequestId,destinationSha256:jobGrant.destinationSha256}
+  const signal = AbortSignal.timeout(5000)
+  for(let i=0;i<100;i++) {
+    if ((await local(socket,'jobs/lookup',job,signal)).status==='SUCCEEDED') break
+    await new Promise(r=>setTimeout(r,10))
+  }
+  assert.equal((await local(socket,'jobs/submit',{...job,text},signal)).status,'SUCCEEDED')
+  await assert.rejects(local(socket,'jobs/submit',{...job,text:'different'},signal))
+  await assert.rejects(local(socket,'jobs/lookup',{...job,destinationSha256:hash},signal))
+  const stopped=once(first,'exit');first.kill();await stopped;await start()
+  const resume={allowedWork:['QUERY_EFFECT'],effects:{direct:remote}}
+  await assert.rejects(invoke({...jobGrant,until:jobGrant.until+1},resume),/SKILL_EFFECT_CONFLICT/)
+  const result = await invoke(jobGrant,resume)
+  assert.equal(result.result.artifacts[0].sha256,skillHash(text.repeat(8192)))
+  assert.equal(starts,1);assert.equal(existsSync(resolve(rootDir,job.providerRequestId,'submit.json')),false)
+})

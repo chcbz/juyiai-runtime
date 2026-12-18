@@ -56,3 +56,9 @@
 访客播放另配 `guestChrome` 和 `guestChromeSha256`，指定支持实际播放的 Chrome 可执行文件和内容摘要，不传入登录态。前台公开播放只代表游客实测可开始播放，并非保证全片免登录。
 
 上传使用可见按钮触发的文件选择器，等待标题栏确认接收。仅在页面仍为空闲选择页且未出现上传或验证状态时有限重试。草稿保存和最终点击不重试。提交子进程失败且没有点击凭据时，写入绑定本次意图的 preclick-failed.json，后续只读查询返回 REJECTED；已有点击或历史无证据仍只对账。journal 只记操作摘要前缀、动作、错误类型及代码行，不记录浏览器异常原文。
+
+## 隔离的直连制片作业（候选，不授予投稿）
+
+仅用于协议 6 固定直连事项。独立的宿主实例和私有目录，显式 `allowDirectRender: true`，`allowPublicSubmission: false`。原有供稿授权、素材检查、成片预检和截止时间仍适用。不要在现有发布实例上开启。API 需先支持异步 Effect，且运营授权 `media.render:<已安装包的 SHA256>:application/octet-stream`；Runtime 的主体配置 `directJobs` 按安装 ID 索引，每项固定 `installationId`、`packageSha256`、`operation`（`media.render`）、`mime`（`application/octet-stream`）、`destinationSha256`（宿主 `publicationSha`）、`socket`、`maxBytes`、`until`（毫秒）。首轮只接收文本，无模型、地址或命令选择权。该授权与旧定时任务发布授权不互通。
+
+同一私有 socket 的 `/v1/jobs/submit` 先落受理记录；同键同内容只返回状态，换内容拒绝。单个制片进程忙时明确拒绝新作业；不无限排队。`/v1/jobs/lookup` 仅读当前作业，完成后 `/v1/jobs/output` 提供已检查的 MP4 字节，Runtime 使用通用文件契约，按长度和摘要流式落盘。当前文件显示为 `result.bin`，不是对 MP4 内联预览的承诺。宿主重启后已完成的结果可以读取；中断且无最终回执的本地制片返回失败，不重新执行。不得将这种中断策略用于有外部写入的发布操作。作业记录应和对应素材共同保留到授权截止和在途回收完成后，不能只清去重标记。

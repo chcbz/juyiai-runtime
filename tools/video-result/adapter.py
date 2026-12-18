@@ -12,6 +12,8 @@ import struct
 import subprocess
 import sys
 import time
+import threading
+import shutil
 from http.server import BaseHTTPRequestHandler
 
 
@@ -203,21 +205,120 @@ def load_config():
     return config
 
 
+# The listener serializes admission, not rendering. A single background producer
+# shares the legacy host lock; status reads never wait for the producer.
+_active = set()
+
+
+def render_job(config, verb, data, inspect):
+    require(config.get('allowDirectRender') is True and config.get('allowPublicSubmission', False) is False)
+    require(verb in ('submit','lookup','output') and data['operation'] == 'media.render')
+    require(set(data) == {'providerRequestId','operation','destinationSha256'} | ({'text'} if verb == 'submit' else set()))
+    key = data['providerRequestId']
+    require(sha(key) and sha(data['destinationSha256']) and data['destinationSha256'] == config['publicationSha'])
+    require(now() < config['until'])
+    root = private(Path(config['state']), True)
+    intent = root/('render-'+key+'.json')
+    done = root/('render-'+key+'.result')
+    binding = digest(encode(config))
+    reply = {'providerRequestId':key}
+    if verb == 'submit':
+        text = data['text']
+        require(isinstance(text,str) and text.strip())
+        source = digest(text.encode())
+        if not intent.exists():
+            lock = (root/'lock').open('ab')
+            try:
+                require(not (root/key).exists() and not done.exists())
+                store(intent, {'binding':binding,'source':source})
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    # No queue, no ambiguous submit: persist the refusal before replying.
+                    declined = {**reply,'status':'FAILED'}
+                    store(done,declined)
+                    lock.close()
+                    return declined
+                args = dict(operation=key, sourceSha=source, mid=config['mid'], publicationSha=config['publicationSha'],
+                            deadline=min(config['until'],now()+900000), content=text)
+                def run():
+                    result = {**reply, 'status':'FAILED'}
+                    try:
+                        require(load_config() == config)
+                        made = handle(config,'render',args,inspect)
+                        if made['status'] == 'READY':
+                            proof = json.loads(private(root/key/'proof.json').read_bytes())
+                            movie = Path(config['exports'])/key/'video.mp4'
+                            require(load_config() == config and now() < args['deadline'])
+                            result = {**reply,'status':'SUCCEEDED','sha256':proof['files']['video.mp4'],
+                                      'byteLength':str(movie.stat().st_size),'mime':'application/octet-stream'}
+                    except Exception as error:
+                        print('render job', type(error).__name__, file=sys.stderr, flush=True)
+                    finally:
+                        try:
+                            store(done,result)
+                        finally:
+                            _active.discard(key)
+                            lock.close()
+                _active.add(key)
+                threading.Thread(target=run, daemon=True).start()
+            except BaseException:
+                _active.discard(key)
+                lock.close()
+                raise
+            return {**reply,'status':'PENDING','resumeAfterSeconds':15}
+    saved = json.loads(private(intent).read_bytes())
+    require(saved['binding'] == binding and (verb != 'submit' or saved['source'] == source))
+    if key in _active:
+        require(verb != 'output')
+        return {**reply,'status':'PENDING','resumeAfterSeconds':15}
+    # Interrupted local-only computation is not replayed, even after restart.
+    if not done.exists():
+        require(verb != 'output')
+        return {**reply,'status':'FAILED'}
+    result = json.loads(private(done).read_bytes())
+    require(result['providerRequestId'] == key)
+    if verb != 'output':
+        return result
+    require(result['status'] == 'SUCCEEDED')
+    path = Path(config['exports'])/key/'video.mp4'
+    require(path.resolve(strict=True) == path and path.is_file() and str(path.stat().st_size) == result['byteLength'])
+    return path
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
     def do_POST(self):
+        streaming = False
         try:
             size = int(self.headers['Content-Length'])
-            require(0 < size <= 400000 and self.path in ('/v1/render','/v1/submit','/v1/lookup'))
+            require(0 < size <= 400000)
             data = json.loads(self.rfile.read(size))
             config = load_config()
-            with (private(Path(config['state']), True)/'lock').open('ab') as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                reply = encode(handle(config, self.path[4:], data, inspect))
+            if self.path.startswith('/v1/jobs/'):
+                result = render_job(config,self.path[9:],data,inspect)
+                if isinstance(result, Path):
+                    with result.open('rb') as stream:
+                        streaming = True
+                        self.send_response(200)
+                        self.send_header('Content-Type','application/octet-stream')
+                        self.send_header('Content-Length',str(os.fstat(stream.fileno()).st_size))
+                        self.end_headers()
+                        shutil.copyfileobj(stream,self.wfile)
+                    return
+                reply = encode(result)
+            else:
+                require(self.path in ('/v1/render','/v1/submit','/v1/lookup'))
+                with (private(Path(config['state']), True)/'lock').open('ab') as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    reply = encode(handle(config, self.path[4:], data, inspect))
             self.send_response(200)
         except Exception as error:
+            if streaming:
+                self.close_connection = True
+                return
             print('video adapter', type(error).__name__, file=sys.stderr, flush=True)
             reply = b'{}'
             self.send_response(409)
