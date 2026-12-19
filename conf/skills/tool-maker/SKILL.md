@@ -2,9 +2,11 @@
 name: tool-maker
 description: 在密议中创建、预览、修改、发布或下架用户自己的聚义工具。默认只保存草稿；区分仅凭码和首页可见，不处理付款。
 metadata:
-  version: "1.6.2"
+  version: "1.7.0"
 ---
 # 工具制作
+
+个性化业务和交互只能由 Agent 在密议中按作者需求生成和维护，落在该工具草稿的三文件及获准的执行配置中。平台只提供通用能力；不让宿主、API 或 Runtime 按工具名称、编号、技能、模型或输出类型加业务分支。修改已有工具也先回读草稿，不直接改已发布包。平台能力不足时说明缺口，不用页面模拟缺失的授权、执行或结果。
 
 仅通过本次已授权的领域接口操作；不请求用户密码、令牌、服务器登录、项目源码或部署。工具必须带三文件；缺少 codeBundle 能力时停止制作，不指定 API、微信页面路径、凭据或付款命令。若目标超出范围，说明具体缺项。
 
@@ -28,12 +30,48 @@ metadata:
 - 在微信中，「获得成果」是经宿主读取本人有权访问的固定版本文件，再走原生下载/分享，不等于保存相册。超过宿主单文件上限要说明限制。原生返回可能重建网页，只能按当前身份恢复原工具、原事项并读取状态，不得重新提交。分享只分享工具码，不含事项、材料、输入内容或凭据。
 - 微信选聊天文件和选择已有个人资料是不同动作。只允许声明运行平台为该工具开放的动作，不因工作台支持就宣称工具页也支持。若返回 false，告知用户并建议本版仅收文本，不静默丢弃参考资料。
 
-若本次 capabilities 明确含 `codeBundle.version=1`，可用 `operation:code` 生成真实前端代码，实现页面交互。文档包含 title、description、operation、files；files 正好包含 `index.html`、`style.css`、`main.js` 三个 UTF-8 文本（总计不超过 32768 字节）。HTML 写页面主体，CSS 与 JS 分别写入对应文件，宿主负责加载；不引用外部脚本、样式或网络。`operation:code` 仅本地运行。若 `taskCapabilities` 包含所需能力，事项工具使用 `operation:task`、原有固定价格及执行字段，并加同格式 files。由工具 HTML 自行绘制办理按钮、价格提示、进度及结果。按钮的真实 click 处理函数内，在任何 await 之前调用 `juyi.tasks.submit({text})`，即按固定价格提交一次；宿主不会再画按钮或要求二次确认。禁用重复点击；不要在加载、输入、恢复、watch 或计时器中提交。匿名用户授权返回后需重新点击；`juyi.tasks.watch(callback)` 监听当前事项也能恢复已接单页面，回调收到 `{status,outputs}`，其中 ready 后可取 `outputId`、`mime`。`juyi.outputs.readPreview(outputId)` 返回可预览图片 Blob，自行展示并释放 object URL；`juyi.outputs.download(outputId)` 从作者下载按钮的真实 click 中调用，走宿主原生下载能力。不可把 submit 成功当成交付完成、不收集账号令牌、不假装选择资料。保存草稿不等于上线。
+若本次 capabilities 明确含 `codeBundle.version=1`，可用 `operation:code` 生成真实前端代码，实现页面交互。文档包含 title、description、operation、files；files 正好包含 `index.html`、`style.css`、`main.js` 三个 UTF-8 文本（总计不超过 32768 字节）。HTML 写页面主体，CSS 与 JS 分别写入对应文件，宿主负责加载；不引用外部脚本、样式或网络。`operation:code` 仅本地运行，不套用事项等待流程。若 `taskCapabilities` 包含所需能力，事项工具使用 `operation:task`、原有固定价格及执行字段，并加同格式 files。办理按钮、进度及结果由工具自行设计，费用以宿主显示的固定价格为准。按钮的真实 click 处理函数内，在任何 await 之前调用 `juyi.tasks.submit({text})`，按固定价格提交一次；宿主不会再画按钮或要求二次确认。禁用重复点击；不要在加载、输入、恢复、watch 或计时器中提交。匿名用户授权返回后需重新点击。不可把 submit 成功当成交付完成、不收集账号令牌、不假装选择资料。保存草稿不等于上线。
 
 需要选材时仅在契约允许且运行时提供 `juyi.materials.pick` 时，由作者页面的选材按钮在真实 click 中调用 `juyi.materials.pick({text})` 打开受控选择器，text 为当前输入。工具不读取文件字节、身份或令牌。宿主将所选固定版本绑定到事项；没有该能力则如实提示。
 
+### 为事项工具设计完整体验（不用于 schedules）
+
+- 根据作者的用途设计输入引导、必要校验、等待反馈和成果操作，不要求用户逐项提出。示例只填入可编辑内容。点击后立即反馈并锁定本次输入，提交未决时不宣称已接单。接单后突出当前工作和有意义的输入摘要，不让用户面对空白或整屏禁用表单。等待效果可因工具而异，兼顾弱动效偏好、窄屏、键盘和读屏；不遮挡宿主费用、授权与恢复提示，不重复绘制底栏。
+- 初始化时订阅 `juyi.tasks.watch(callback)`，按最新 `{status,outputs}` 直接恢复，不能假设先收到 idle 或经历所有中间阶段。`idle` 先检查原请求恢复信息；`running` 正在办理，`reading` 正在读取成果，`ready` 按当前 outputs 显示，`failed` 停止等待并保留可用输入。收起过期提示；新一轮、切换和销毁时丢弃迟到回调，解除旧订阅、定时器和临时 URL。不跨身份或版本缓存输入、材料、成果或凭据。
+- 仅当前已确认事项可能额外提供以下快照字段。旧宿主缺字段或遇未知值仍按原 status 展示，不能据此增加操作权限。只使用 SDK 公开字段，不读或展示内部消息、会话标识及原始错误，不自行访问业务接口。
+  - `phase`：`QUEUED`、`RUNNING`、`WAITING_PROVIDER`、`RESULT_READY`、`ACCEPTING`、`ACCEPTED`、`ACCEPT_FAILED`、`FAILED`、`CANCELLED`。用适合用户的文案解释已知阶段，不直接显示枚举。区分准备成果、验收失败、制作失败、取消；验收失败不等于制作失败，不能触发重新制作。阶段不替代 outputs、下载权限或扣费回执。
+  - `connection`：`connecting`、`connected`、`reconnecting`、`unavailable` 描述进度连接，不是任务结论。断线时保留已知结果，说明进度暂不可用，等待宿主恢复；不把重连当作任务失败或下单重试。
+  - `timing` 为 `{createdAt,serverTime}` Unix 毫秒快照。只在等待时按可信差值展示已用时，下一快照校准；不要用页面打开时间代替任务创建时间，也不要把重开已完成事项时的差值当成制作耗时。长等时可调整帮助文字，不编造百分比、剩余时间、执行步骤或示例成果，不因等待超时判失败。
+  - 仅 `canLeave === true` 可提示“可离开，稍后用当前账号从工具首页的使用记录查看”。只适用于当前发布版本，不承诺下架、换版、切换账号后仍可恢复，也不承诺消息通知。
+
+可选快照的读取示例（按需取用，不是固定界面；null 表示省略耗时）：
+
+```js
+function waitFacts(state) {
+  const { createdAt, serverTime } = state.timing || {}
+  const stopped = ['ACCEPT_FAILED', 'FAILED', 'CANCELLED'].includes(state.phase)
+  const waiting = !stopped && (state.status === 'running' || state.status === 'reading')
+  const timed = waiting && Number.isSafeInteger(createdAt) && createdAt > 0 &&
+    Number.isSafeInteger(serverTime) && serverTime >= createdAt
+  return {
+    elapsedMs: timed ? serverTime - createdAt : null,
+    canLeave: state.canLeave === true
+  }
+}
+```
+
+### 成果与下一轮
+
+- 根据当前 `outputs` 的 `outputId`、`mime` 设计成果体验。支持预览时用 `juyi.outputs.readPreview(outputId)` 读取可预览图片 Blob，替换或销毁时释放 object URL。不把不可信内容拼入 HTML。预览失败只重读原成果，不重新下单；保留已授权的其他操作。
+- 可预览不等于可下载。仅当本轮输出 ID 在当前 `downloadableOutputIds` 中，且方法可用，才从真实点击同步调用 `juyi.outputs.download(outputId)`；按实际回执反馈。未授权或下载失败不能假称成功。
+- 若支持下一轮，只有在 `ready` 或 `failed` 后，用户主动点击且方法可用才同步调用 `juyi.tasks.newRound()`。成功后回到可编辑状态，不自动提交；失败留在原结果。明确区分“再做一次”和“重读已有成果”。
+
 ### 事项提交失败与原地重试（不用于 schedules）
 - `submit` 和 `retryOriginal` 复用同一成功与异常处理，均须在用户真实点击中同步调用并防连点。成功等待 watch，不能当成已经交付。按钮不写费用。异常停止动画，保留输入、已选资料及预览。
-- 只有 `e.outcome==='NOT_CREATED' && e.retryMode==='NEW_REQUEST'` 时恢复编辑和提交按钮。`TOOL_QUEUE_BUSY` 宿主底栏已提示；其他明确拒绝展示 `e.message`。版本变更不自动改用新价格，提示核对。
+- 只有 `e.outcome==='NOT_CREATED' && e.retryMode==='NEW_REQUEST'` 时恢复编辑和提交按钮。`TOOL_QUEUE_BUSY` 宿主底栏已提示；其他明确拒绝只展示宿主提供的安全提示。版本变更不自动改用新价格，提示核对。
 - `e.retryMode==='SAME_REQUEST'` 或 watch 恢复 `{status:'idle',retryMode:'SAME_REQUEST'}`：锁定选材和输入，提示重试可能完成下单，将原按钮改为“重试原请求”。此为 tasks.submit 的可选恢复能力，先检测 `typeof juyi.tasks.retryOriginal==='function'`。在点击内直接 `const request = retrying ? juyi.tasks.retryOriginal() : juyi.tasks.submit({text})`；无需重新构造参数、上传或传递幂等键。不可自动调用，不允许用新请求替代；新一轮清理重试状态。
-- 未识别的异常、版本不符或缺少恢复能力：保持锁定，提示核对原事项；不按错误文字猜测，不能展示虚假成功。检查正常、繁忙、断线、刷新、连续点击、重试后验收和下载。
+- 未识别的异常、版本不符或缺少恢复能力：保持锁定，提示核对原事项；不按错误文字猜测，不能展示虚假成功。失败原因和可行操作持续可见，不猜测扣费或退款。
+
+### 草稿交付前自检
+
+逐项核对适用路径：手机及桌面微信的输入与布局、首次点击与防连点、长等与断线、刷新直接收到进行中或完成快照、旧宿主缺可选字段、繁忙未创建与未知结果原请求恢复、验收或预览失败、授权下载、下一轮不串旧结果。用模拟快照检查展示时不得触发真实办理或扣费。回读草稿核对三文件及大小，区分已实测、仅检查和待验证，不把模拟结果说成实机或上线成功。
