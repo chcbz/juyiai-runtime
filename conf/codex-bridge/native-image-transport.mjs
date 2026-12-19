@@ -20,10 +20,11 @@ export function postNativeImage(url, { headers, body, signal }) {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted()
     const req = https.request(url, { method: 'POST', agent: false, signal,
-      headers: { ...headers, 'Accept-Encoding': 'identity', 'Content-Length': Buffer.byteLength(body) } }, res => {
+      headers: { ...headers, 'Accept-Encoding': 'gzip, identity', 'Content-Length': Buffer.byteLength(body) } }, res => {
       const stream = Readable.toWeb(res)
       resolve({ url, status: res.statusCode, redirected: false,
         headers: { get: name => res.headers[name.toLowerCase()] ?? null },
+        wireEncoding: res.headers['content-encoding'] ?? 'identity',
         body: stream, get bodyUsed() { return Readable.isDisturbed(stream) } })
     })
     req.on('error', reject)
@@ -32,19 +33,33 @@ export function postNativeImage(url, { headers, body, signal }) {
 }
 
 async function readBoundedJson(response, timing) {
-  const reader = response.body?.getReader()
+  // Only the raw HTTPS adapter sets wireEncoding. Fetch-compatible adapters
+  // may already have decoded the body, even if they retain Content-Encoding.
+  const encoding = (response.wireEncoding ?? 'identity').trim().toLowerCase()
+  if (!['gzip', 'identity'].includes(encoding)) fail('NATIVE_IMAGE_RESPONSE_INVALID')
+  timing.encoding = encoding
+  timing.receivedBytes = 0
+  const started = performance.now()
+  const wire = response.body?.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      timing.firstChunkMs ??= Math.round(performance.now() - started)
+      timing.receivedBytes += chunk.byteLength
+      if (timing.receivedBytes > maxResponseBytes) fail('NATIVE_IMAGE_RESPONSE_INVALID')
+      controller.enqueue(chunk)
+    }
+  }))
+  const decoded = encoding === 'gzip' ? wire?.pipeThrough(new DecompressionStream('gzip')) : wire
+  const reader = decoded?.getReader()
   if (!reader) fail('NATIVE_IMAGE_RESPONSE_INVALID')
   let done = false
   try {
     const chunks = []; let size = 0
-    const started = performance.now()
     while (!done) {
       const part = await reader.read(); done = part.done
       if (!done) {
-        timing.firstChunkMs ??= Math.round(performance.now() - started)
         if (timing.firstPayloadMs == null && part.value.some(byte => byte > 32)) timing.firstPayloadMs = Math.round(performance.now() - started)
         size += part.value.byteLength
-        timing.receivedBytes = size
+        timing.decodedBytes = size
         if (size > maxResponseBytes) fail('NATIVE_IMAGE_RESPONSE_INVALID')
         chunks.push(part.value)
       }

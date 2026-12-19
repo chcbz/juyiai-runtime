@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { resolve } from 'node:path'
 import https from 'node:https'
+import { gzipSync } from 'node:zlib'
 import { PassThrough } from 'node:stream'
 import { prepareNativeImageCall, postNativeImage } from '../native-image-transport.mjs'
 
@@ -164,4 +165,50 @@ test('lease cancellation or deadline interrupts an unfinished body without resub
     assert.deepEqual(waits, [true, false])
     assert.deepEqual(events, ['reserve'])
   }
+})
+
+function mockWire(t, encoding, bytes) {
+  let posts = 0
+  t.mock.method(https, 'request', (url, options, accept) => {
+    assert.equal(options.headers['Accept-Encoding'], 'gzip, identity')
+    const req = new PassThrough()
+    req.end = () => {
+      posts++
+      const res = Object.assign(new PassThrough(), { statusCode: 200,
+        headers: { 'content-type': 'application/json', 'content-encoding': encoding } })
+      accept(res)
+      res.write(bytes.subarray(0, 5))
+      res.end(bytes.subarray(5))
+    }
+    return req
+  })
+  return () => posts
+}
+
+test('gzip image response preserves PNG and measures wire and decoded bytes separately', async t => {
+  const json = Buffer.from(JSON.stringify({ data: [{ b64_json: png.toString('base64') }] }))
+  const compressed = gzipSync(json)
+  const posts = mockWire(t, 'GZip', compressed)
+  let timing
+  const { args, events } = fixture(t, { fetchFn: postNativeImage, observeTiming: v => { timing = v } })
+  assert.deepEqual(await prepareNativeImageCall(args)({ prompt: 'draw' }), png)
+  assert.equal(posts(), 1)
+  assert.equal(events.length, 2)
+  assert.equal(timing.encoding, 'gzip')
+  assert.equal(timing.receivedBytes, compressed.length)
+  assert.equal(timing.decodedBytes, json.length)
+})
+
+for (const [name, encoding, body] of [
+  ['unknown encoding', 'br', () => Buffer.from('{}')],
+  ['truncated gzip', 'gzip', () => gzipSync('{}').subarray(0, -2)],
+  ['oversized decoded JSON', 'gzip', () => gzipSync(Buffer.alloc(24 * 1024 * 1024 + 1, 32))]
+]) test(`${name} never retries a reserved image POST`, async t => {
+  const posts = mockWire(t, encoding, body())
+  const { args, events } = fixture(t, { fetchFn: postNativeImage })
+  const call = prepareNativeImageCall(args)
+  await assert.rejects(call({ prompt: 'draw' }), { code: 'CONTROLLED_IMAGE_OUTCOME_UNKNOWN' })
+  await assert.rejects(call({ prompt: 'draw' }), { code: 'NATIVE_IMAGE_ALREADY_STARTED' })
+  assert.equal(posts(), 1)
+  assert.deepEqual(events, ['reserve'])
 })
