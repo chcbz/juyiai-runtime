@@ -34,3 +34,14 @@ test('invalid timing and completed records never produce a fictitious duration',
     assert.equal(waitFacts({status:'running',timing:value}).elapsedMs, null)
   }
 })
+
+test('only fills gaps in the host and removes waiting hints on completion', () => {
+  const active = { status:'running', timing, canLeave:true, historyInputs:true }
+  const hidden = { elapsedMs:null, canLeave:false }
+  assert.deepEqual({...waitFacts({...active,hostUi:{title:true,elapsed:true,history:true}})}, hidden)
+  for (const phase of ['RESULT_READY','ACCEPTED','FAILED','CANCELLED','ACCEPT_FAILED']) {
+    assert.deepEqual({...waitFacts({...active,phase})}, hidden)
+  }
+  assert.deepEqual({...waitFacts({...active,status:'ready'})}, hidden)
+  assert.equal(waitFacts({...active,canLeave:false,hostUi:{history:false}}).canLeave,false)
+})

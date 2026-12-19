@@ -2,7 +2,7 @@
 name: tool-maker
 description: 在密议中创建、预览、修改、发布或下架用户自己的聚义工具。默认只保存草稿；区分仅凭码和首页可见，不处理付款。
 metadata:
-  version: "1.7.0"
+  version: "1.7.1"
 ---
 # 工具制作
 
@@ -36,26 +36,29 @@ metadata:
 
 ### 为事项工具设计完整体验（不用于 schedules）
 
+- 页面由平台提供工具名、返回、费用和记录入口，工具直接从可操作内容开始。不要重复标题、导航、价格、底部进度、计时或找回说明。`state.hostUi` 的可选布尔字段 `title`、`elapsed`、`history` 表示这些区域由平台负责，不等于当前已显示，更不代表允许离开或下载。无这些字段时保留原 SDK 行为；不靠读父页面探测。面向用户不用“宿主”“执行服务”等内部术语。
+- 按可用宽度和高度排版：手机优先输入和主要操作，宽屏按内容安排并列区域或扩大预览，短文保持易读行宽。等待时提供有意义的视觉反馈，不制造大面积留白；完成后立即收起等待动画、离开提示和已失效的状态，把成果和下一步放在首屏。弱动效、长文本和无素材时仍可用。
+- `state.historyInputs === true` 表示本次任务有只读的已确认输入。通过 `juyi.materials.watch` 接收不透明句柄，按需调用 `juyi.materials.readThumbnail(id)`。状态和材料可任意先后到达；即使直接恢复到 ready 也要响应后到的材料。句柄变化立即作废旧读取、释放旧 URL；丢失、拒绝、无权限或不支持时收起依赖它的展示，不能挡住成果。不得将历史句柄当作新一轮已选资料，不自动选材、提交或下载。
 - 根据作者的用途设计输入引导、必要校验、等待反馈和成果操作，不要求用户逐项提出。示例只填入可编辑内容。点击后立即反馈并锁定本次输入，提交未决时不宣称已接单。接单后突出当前工作和有意义的输入摘要，不让用户面对空白或整屏禁用表单。等待效果可因工具而异，兼顾弱动效偏好、窄屏、键盘和读屏；不遮挡宿主费用、授权与恢复提示，不重复绘制底栏。
 - 初始化时订阅 `juyi.tasks.watch(callback)`，按最新 `{status,outputs}` 直接恢复，不能假设先收到 idle 或经历所有中间阶段。`idle` 先检查原请求恢复信息；`running` 正在办理，`reading` 正在读取成果，`ready` 按当前 outputs 显示，`failed` 停止等待并保留可用输入。收起过期提示；新一轮、切换和销毁时丢弃迟到回调，解除旧订阅、定时器和临时 URL。不跨身份或版本缓存输入、材料、成果或凭据。
 - 仅当前已确认事项可能额外提供以下快照字段。旧宿主缺字段或遇未知值仍按原 status 展示，不能据此增加操作权限。只使用 SDK 公开字段，不读或展示内部消息、会话标识及原始错误，不自行访问业务接口。
   - `phase`：`QUEUED`、`RUNNING`、`WAITING_PROVIDER`、`RESULT_READY`、`ACCEPTING`、`ACCEPTED`、`ACCEPT_FAILED`、`FAILED`、`CANCELLED`。用适合用户的文案解释已知阶段，不直接显示枚举。区分准备成果、验收失败、制作失败、取消；验收失败不等于制作失败，不能触发重新制作。阶段不替代 outputs、下载权限或扣费回执。
   - `connection`：`connecting`、`connected`、`reconnecting`、`unavailable` 描述进度连接，不是任务结论。断线时保留已知结果，说明进度暂不可用，等待宿主恢复；不把重连当作任务失败或下单重试。
   - `timing` 为 `{createdAt,serverTime}` Unix 毫秒快照。只在等待时按可信差值展示已用时，下一快照校准；不要用页面打开时间代替任务创建时间，也不要把重开已完成事项时的差值当成制作耗时。长等时可调整帮助文字，不编造百分比、剩余时间、执行步骤或示例成果，不因等待超时判失败。
-  - 仅 `canLeave === true` 可提示“可离开，稍后用当前账号从工具首页的使用记录查看”。只适用于当前发布版本，不承诺下架、换版、切换账号后仍可恢复，也不承诺消息通知。
+  - 仅等待期间 `canLeave === true` 且平台没有承载记录说明时，才可补充简短找回提示。只适用于当前账号和当前发布版本，不承诺下架或换版后仍可运行、跨账号访问或消息通知。
 
 可选快照的读取示例（按需取用，不是固定界面；null 表示省略耗时）：
 
 ```js
 function waitFacts(state) {
   const { createdAt, serverTime } = state.timing || {}
-  const stopped = ['ACCEPT_FAILED', 'FAILED', 'CANCELLED'].includes(state.phase)
+  const stopped = ['ACCEPTED', 'RESULT_READY', 'ACCEPT_FAILED', 'FAILED', 'CANCELLED'].includes(state.phase)
   const waiting = !stopped && (state.status === 'running' || state.status === 'reading')
   const timed = waiting && Number.isSafeInteger(createdAt) && createdAt > 0 &&
     Number.isSafeInteger(serverTime) && serverTime >= createdAt
   return {
-    elapsedMs: timed ? serverTime - createdAt : null,
-    canLeave: state.canLeave === true
+    elapsedMs: timed && state.hostUi?.elapsed !== true ? serverTime - createdAt : null,
+    canLeave: waiting && state.canLeave === true && state.hostUi?.history !== true
   }
 }
 ```
