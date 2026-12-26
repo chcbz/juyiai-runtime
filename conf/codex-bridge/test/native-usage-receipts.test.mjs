@@ -8,7 +8,7 @@ import { pendingNativeUsage, acknowledgeNativeUsage } from '../native-usage-rece
 function setup(t) {
   const rootDirectory = mkdtempSync(resolve(tmpdir(), 'native-cost-receipt-'))
   t.after(() => rmSync(rootDirectory, { force: true, recursive: true }))
-  const options = { rootDirectory, scope: { agentId: 'agent' }, command: { executionId: 'exec', snapshotDigest: 'a'.repeat(64), inputRefs: [] } }
+  const options = { rootDirectory, scope: { agentId: 'agent' }, command: { executionProtocolVersion: 6, executionId: 'exec', snapshotDigest: 'a'.repeat(64), inputRefs: [] } }
   return { options, store: new SkillExecutionStore(options) }
 }
 const startedReceipt = { executionId: 'exec', attemptId: 'b'.repeat(64), revision: '1', status: 'PENDING_USAGE', costYuan: null }
