@@ -26,6 +26,10 @@ async function certificates(t) {
   openssl(root, ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'unknown.key', '-out', 'unknown.crt', '-subj', '/CN=Unknown client', '-days', '1']);
   const remote = { listenHost: '127.0.0.1', port: 0, certificatePath: resolve(root, 'server.crt'),
     privateKeyPath: resolve(root, 'server.key'), clientCaPath: resolve(root, 'ca.crt') };
+  // OpenSSL inherits the caller's umask. Never let a group-writable test
+  // certificate mask the specific key/CA permission failures below.
+  await chmod(remote.certificatePath, 0o644);
+  await chmod(remote.clientCaPath, 0o644);
   const options = { ca: await readFile(resolve(root, 'ca.crt')), key: await readFile(resolve(root, 'client.key')),
     cert: await readFile(resolve(root, 'client.crt')), rejectUnauthorized: true };
   return { root, remote, options };
