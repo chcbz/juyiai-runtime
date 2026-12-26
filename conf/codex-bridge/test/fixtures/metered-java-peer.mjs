@@ -10,7 +10,7 @@ import { SkillExecutionStore } from '../../skill-execution-store.mjs'
 import { startMeteredRoot,resumeStoppedMeteredRoot } from '../../metered-request-capture.mjs'
 import { observeResponse } from '../../metered-response-observation.mjs'
 import { SkillUsageDelivery } from '../../skill-usage-delivery.mjs'
-import { deliverMetered, meteredBatch } from '../../metered-usage-delivery.mjs'
+import { deliverMetered, meteredBatch, deliverDiscussionMetered, discussionBatch } from '../../metered-usage-delivery.mjs'
 
 export async function exercisePeer({port, executionId, runId, snapshotDigest, session, successor=false}) {
   assert.ok(Number.isInteger(port) && port>0 && port<=65535)
@@ -83,7 +83,18 @@ async function discussionPeer({discussion,port,session,rotate,cutover}){
       }
       return response
     }}
-    const lane=new ChatUsageDelivery(cfg),errors=await lane.deliver()
+    const lane=new ChatUsageDelivery(cfg)
+    if(!cutover){
+      // End each prefix batch after one durable ACK so cold API startup cannot
+      // consume the RESPONSE + receipt lookup budget. Keep real HTTP and the
+      // normal timeout; Java checks the exact sequence, including no duplicates.
+      for(let i=0;i<4;i++){
+        const batch=discussionBatch();batch.left=1
+        assert.equal(await deliverDiscussionMetered(inbox,key,scope,lane.captureRequest.bind(lane),batch),false)
+        assert.equal(batch.acknowledged,1)
+      }
+    }
+    const errors=await lane.deliver()
     if(rotate){
       assert.equal(discarded,true);assert.deepEqual(errors,[{code:'CHAT_CAPTURE_DELIVERY_PENDING'}]);const audit=await new ChatUsageDelivery(cfg).flush()
       assert.equal(audit.confirmed,false);assert.deepEqual(audit.captureStates,[{key,capture:'SEALED',delivery:'PENDING',coverage:'INCOMPLETE',reason:'ACCESS_UNCONFIRMED'}])
