@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import {
-  cpSync,
   constants,
   chmodSync,
   closeSync,
@@ -782,6 +781,19 @@ const verifyControlledCodexHome = (codexHome, { create = true } = {}) => {
 
 
 // Copy publication is durable before its intent can authorize a switch.
+// Recursive cp can create nested directories as 0777 & ~umask. Never publish
+// a group-writable view that the installation verifier will reject on readback.
+const copyDiscoveryTree = (source, stage, maxBytes) => {
+  if (realpathSync(source) !== source) throw new SkillInstallError(SKILL_INSTALL_FAILURE.IO_FAILED, 'unsafe discovery path')
+  mkdirSync(stage, { mode: 0o700 })
+  for (const name of readdirSync(source)) {
+    const from = resolve(source, name), to = resolve(stage, name), stat = lstatSync(from)
+    if (stat.isDirectory()) copyDiscoveryTree(from, to, maxBytes)
+    else if (stat.isFile() && stat.nlink === 1) writeFileSync(to, readDurableBytes(from, maxBytes), { flag: 'wx', mode: stat.mode & 0o755 })
+    else throw new SkillInstallError(SKILL_INSTALL_FAILURE.IO_FAILED, 'unsafe discovery source')
+  }
+}
+
 const syncTree = root => {
   for (const name of readdirSync(root)) {
     const path = resolve(root, name), stat = lstatSync(path)
@@ -1141,7 +1153,7 @@ export class SkillInstallManager {
     const c = record.envelope.data, prepared = this._command(state, c.preparedCommandId)
     if (!prepared || prepared.state !== 'PREPARED' || prepared.preparedSha256 !== c.preparedSha256
         || c.preparedSha256 !== preparedDigest(c) || !['skillChangeId', 'attempt', 'skillRevision', 'skillKey', 'desiredEnabled', 'approvedPermissionsSha256'].every(k => c[k] === prepared.envelope.data[k])) throw new SkillInstallError('SKILL_STATE_CONFLICT', 'activation lacks matching prepared authorization')
-    const row = this._verifiedInstallation(state, c.target.skillInstallationId)
+    this._verifiedInstallation(state, c.target.skillInstallationId)
     this._assertIdentity(c, session)
     if (!c.desiredEnabled) {
       if (existsSync(resolve(verifyControlledCodexHome(this.profile.codexHome), c.skillKey))) throw new SkillInstallError('SKILL_STATE_CONFLICT', 'disabled source must not be discoverable')
@@ -1153,9 +1165,7 @@ export class SkillInstallManager {
     if (existsSync(stage)) throw new SkillInstallError('SKILL_STATE_CONFLICT', 'unresolved discovery stage')
     if (c.source) this._assertViewSource(state, c, view)
     else if (existsSync(view)) throw new SkillInstallError('SKILL_STATE_CONFLICT', 'unmanaged discovery target')
-    cpSync(row.packageRoot, stage, { recursive: true, errorOnExist: true, force: false, dereference: false })
-    atomicWriteJson(resolve(stage, MARKER_NAME), { ...this._installation(state, c.target.skillInstallationId).marker, viewCommandId: c.commandId }, 0o644)
-    syncTree(stage); fsyncDirectory(stageRoot); fsyncDirectory(root)
+    this._stageDiscoveryView(state, c, stage); fsyncDirectory(stageRoot); fsyncDirectory(root)
     record.intent = { view, stage, rootIdentity: pathIdentity(root), stageParentIdentity: pathIdentity(stageRoot), stageIdentity: pathIdentity(stage),
       sourceIdentity: existsSync(view) ? pathIdentity(view) : null }
     this._save(state); this.checkpoint('activation-intent-persisted', record)
@@ -1171,6 +1181,13 @@ export class SkillInstallManager {
     this._applyObserved(state, record)
     const evidence = { ...this._baseEvidence(state, record, 'APPLIED'), actual: c.action === 'UNINSTALL' ? null : c.target, appliedRevision: c.skillRevision, preparedSha256: c.preparedSha256 }
     return this._finish(state, record, evidence)
+  }
+  _stageDiscoveryView(state, command, stage) {
+    const id = command.target.skillInstallationId
+    copyDiscoveryTree(this._packagePath(id), stage, this.maxEntryBytes)
+    atomicWriteJson(resolve(stage, MARKER_NAME), { ...this._installation(state, id).marker, viewCommandId: command.commandId }, 0o644)
+    if (!this._viewMatches(state, id, stage, command.commandId)) throw new SkillInstallError(SKILL_INSTALL_FAILURE.IO_FAILED, 'invalid staged discovery view')
+    syncTree(stage)
   }
   _viewStagingRoot() {
     verifyControlledCodexHome(this.profile.codexHome)
@@ -1215,9 +1232,7 @@ export class SkillInstallManager {
     } else {
       if (existsSync(view)) throw new SkillInstallError('SKILL_STATE_CONFLICT', 'enable cannot replace unmanaged view')
       const stageRoot = this._viewStagingRoot(), stage = resolve(stageRoot, this._key(c.commandId))
-      cpSync(this._packagePath(c.target.skillInstallationId), stage, { recursive: true, errorOnExist: true, force: false })
-      atomicWriteJson(resolve(stage, MARKER_NAME), { ...this._installation(state, c.target.skillInstallationId).marker, viewCommandId: c.commandId }, 0o644)
-      syncTree(stage); fsyncDirectory(stageRoot); fsyncDirectory(root)
+      this._stageDiscoveryView(state, c, stage); fsyncDirectory(stageRoot); fsyncDirectory(root)
       record.intent = { view, stage, rootIdentity: pathIdentity(root), stageParentIdentity: pathIdentity(stageRoot), stageIdentity: pathIdentity(stage), disabled: false }
       this._save(state); this.checkpoint('policy-intent-persisted', record)
       const move = this.atomicFs.renameNoReplace(stage, view, { sourceParent: record.intent.stageParentIdentity,

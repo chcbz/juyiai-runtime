@@ -511,6 +511,25 @@ test('upgrade preserves exact installed packages without probing legacy runner r
   assert.equal(f.manager.listInstalledSkills({ includeRetained: true }).length, 2)
 })
 
+test('activation and re-enable keep nested discovery directories private under group-friendly umask', async t => {
+  const f = setup(t), pkg = f.add(packageFixture({ entries: [
+    { name: 'SKILL.md', data: skillDocument() }, { name: 'scripts/lib/example.txt', data: 'fixture' }
+  ] })), prepare = command(pkg.target)
+  assert.equal(outcome(await f.manager.handle(prepare)), 'PREPARED')
+  const previous = process.umask(0o002)
+  try {
+    for (const request of [activate(prepare), policy(pkg.target, 3, true)]) {
+      assert.equal(outcome(await f.manager.handle(request)), 'APPLIED')
+      for (const path of ['.', 'scripts', 'scripts/lib']) {
+        assert.equal(lstatSync(resolve(f.home, 'skills/repo-test', path)).mode & 0o777, 0o700)
+      }
+      if (request.data.phase === 'ACTIVATE') assert.equal(outcome(await f.manager.handle(policy(pkg.target, 2, false))), 'APPLIED')
+    }
+  } finally { process.umask(previous) }
+  assert.equal(restart(f).listInstalledSkills()[0].enabled, true)
+  assert.equal(f.downloads(), 1)
+})
+
 test('upgrading a disabled skill preserves disabled discovery/policy until explicit higher ENABLE', async t => {
   const f = setup(t), { pkg } = await installed(f)
   assert.equal(outcome(await f.manager.handle(policy(pkg.target, 2, false))), 'APPLIED')
