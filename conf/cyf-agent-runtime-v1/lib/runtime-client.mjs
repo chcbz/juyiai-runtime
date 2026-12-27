@@ -154,6 +154,9 @@ export const skillConversationHttpScope = (endpoint, options = {}) => {
   if (/^\/internal\/agent\/executions\/messages\/(take|finish)$/.test(endpoint.pathname)) return method === 'POST'
   if (/^\/internal\/agent\/executions\/videos\/(bind|jobs|take|seal|public|reject)$/.test(endpoint.pathname)) return method === 'POST'
   const id = '[A-Za-z0-9][A-Za-z0-9._:-]{0,99}'
+  if (new RegExp(`^/internal/agent/executions/${id}/runs/${id}/team/(?:context|admission|consume|receipt)$`).test(decoded)) {
+    return method === 'POST' && new Headers(options.headers).get('Team-Protocol') === 'team-node-1'
+  }
   if(method==='GET'&&options.body==null&&new RegExp(`^/internal/agent/executions/${id}/runs/${id}/usage/(?:receipts/${id}|records/[a-f0-9]{64})$`).test(endpoint.pathname))return true
   return method === 'POST' && new RegExp(`^/internal/agent/executions/${id}/runs/${id}/(?:lease(?:/renew)?|inputs(?:/${id}/content)?|effects/${id}/(?:start|result)|resume|outputs/${id}/content|result-commits/${id}|activity|skill-selection|business/[a-z][a-z0-9-]{0,63}/(?:lookup|commit|receipt)|failure|usage|provider-usage)$`).test(endpoint.pathname)
 }
