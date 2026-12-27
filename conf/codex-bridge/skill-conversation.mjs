@@ -12,7 +12,7 @@ const BASE = '/internal/agent/executions'
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const fail = (code, cause = null) => { throw Object.assign(new Error(code), { code, ...(cause ? { cause } : {}) }) }
 const fenceValid = value => object(value) && nativePositiveLong(value.version) && /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(value.token || '')
-const leaseValid = (lease, command) => fenceValid(lease) && Object.keys(lease).length === 4 && ['executionId', 'version', 'token', 'expiresAt'].every(key => Object.hasOwn(lease, key)) && lease.executionId === command.executionId && Number.isSafeInteger(lease.expiresAt) && lease.expiresAt > Date.now()
+export const leaseValid = (lease, command) => fenceValid(lease) && Object.keys(lease).length === 4 && ['executionId', 'version', 'token', 'expiresAt'].every(key => Object.hasOwn(lease, key)) && lease.executionId === command.executionId && Number.isSafeInteger(lease.expiresAt) && lease.expiresAt > Date.now()
 // Public field names are projected once. Saved commands/effects/manifests retain their original hash preimages.
 export function skillCommandFromWire(value) {
   if (!object(value) || !Object.hasOwn(value, 'snapshotSha256') || Object.hasOwn(value, 'snapshotDigest')) fail('SKILL_COMMAND_INVALID')
@@ -169,9 +169,15 @@ export class SkillExecutionSlots {
 export const hostSkillSlots = new SkillExecutionSlots()
 
 export class SkillConversationLane extends SkillUsageDelivery {
-  constructor({ registry, runners, runNative = null, onCommitted = async () => {}, onFailed = async () => {}, ...delivery }) {
+  constructor({ registry, runners, teamSyntheticOrigin, teamPromotion = false, installationId, runNative = null, onCommitted = async () => {}, onFailed = async () => {}, ...delivery }) {
     super(delivery)
     if (!registry) fail('SKILL_LANE_CONFIG_INVALID')
+    // A host opt-in for one exact, numeric loopback origin. No profile, user
+    // command or remote API response can opt a production lane into team work.
+    if (teamSyntheticOrigin === this.origin && ['127.0.0.1', '[::1]'].includes(new URL(this.origin).hostname) && skillId(installationId)) {
+      this.teamInstallation = installationId
+      this.teamPromotion = teamPromotion === true
+    }
     this.registry = registry; this.runners = runners; this.active = false; this.onCommitted = onCommitted; this.onFailed = onFailed
     this.jobs = new Map(); this.busyScopes = new Set(); this.runNative = runNative; this.unknownRetries = new Map()
   }
@@ -221,7 +227,7 @@ export class SkillConversationLane extends SkillUsageDelivery {
   }
 
   nextRecoveryAt() {
-    let at = Infinity
+    let at = this.teamNode?.nextAt ?? Infinity
     for (const command of this.pendingCommands()) {
       const retry = this.unknownRetries.get(command.executionId)
       // Backend scheduled notification is primary; allow an extra five seconds
@@ -249,14 +255,32 @@ export class SkillConversationLane extends SkillUsageDelivery {
           ...(usageErrors.length ? { usageErrors } : {}) }
       }
       const requestedAtMs = Date.now(), started = performance.now()
-      const page = discover ? await this.request(`${BASE}/commands`, 'GET') : { items: [] }
+      if (this.teamInstallation && !this.teamNode) {
+        const { TeamNode } = await import('./team-node.mjs')
+        this.teamNode = new TeamNode(this)
+      }
+      const teamCall = this.teamNode?.begin(live)
+      const page = discover ? await this.request(`${BASE}/commands`, 'GET', undefined, [200], teamCall) : { items: [] }
+      this.teamNode?.check(teamCall)
       const returnedAtMs = Date.now(), requestMs = performance.now() - started
       if (!object(page) || !Array.isArray(page.items) || page.items.length > 16) fail('SKILL_INBOX_INVALID')
       const commands = new Map(this.pendingCommands().map(command => [command.executionId, command]))
       const inboxErrors = []
+      const teams = new Set()
+      for (const saved of this.teamNode?.pending(teamCall) ?? []) {
+        if (commands.has(saved.executionId)) fail('SKILL_STORE_IDENTITY_CONFLICT')
+        teams.add(saved.executionId); commands.set(saved.executionId, saved)
+      }
       for (const raw of page.items) {
         let command
-        try { command = skillCommandFromWire(raw) } catch (error) {
+        try {
+          if (typeof raw?.schema === 'string' && raw.schema.startsWith('team-')) {
+            if (!this.teamNode) fail('SKILL_COMMAND_INVALID')
+            command = this.teamNode.validate(raw)
+            if (commands.has(command.executionId) && !teams.has(command.executionId)) fail('SKILL_STORE_IDENTITY_CONFLICT')
+            teams.add(command.executionId)
+          } else command = skillCommandFromWire(raw)
+        } catch (error) {
           // A queued pre-cutover command must neither execute nor starve v6
           // work. Only attribute errors with an unambiguous execution identity.
           if (error?.code !== 'SKILL_COMMAND_INVALID' || !skillId(raw?.executionId)) throw error
@@ -286,7 +310,8 @@ export class SkillConversationLane extends SkillUsageDelivery {
         if (proof !== JSON.stringify(this.headers())) fail('SKILL_SESSION_CHANGED')
         const retry = this.unknownRetries.get(command.executionId)
         if (retry && this.now() < retry.nextAt) { deferred++; continue }
-        const scopeKey = JSON.stringify([command.scope.kind, command.scope.taskId ?? command.scope.conversationId])
+        const team = teams.has(command.executionId)
+        const scopeKey = team ? `team:${command.executionId}` : JSON.stringify([command.scope.kind, command.scope.taskId ?? command.scope.conversationId])
         if (live && (!live.current() || this.jobs.has(command.executionId))) continue
         const program = command.toolPolicyRef === NATIVE_PROGRAM_POLICY
         if (live && !canStart(scopeKey, program)) {
@@ -301,7 +326,8 @@ export class SkillConversationLane extends SkillUsageDelivery {
         }
         const execute = async () => {
           try {
-            await this.process(command)
+            if (team) await this.teamNode.execute(command, teamCall)
+            else await this.process(command)
             this.unknownRetries.delete(command.executionId)
           } catch (error) {
             if (error instanceof EffectSuspended) {

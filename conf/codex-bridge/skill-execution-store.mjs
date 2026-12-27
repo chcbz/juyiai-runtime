@@ -1,6 +1,6 @@
 /** Execution-scoped, fsynced checkpoints. No auth proof/token/URL enters this store.
  * This is not a work queue: even local START requires server-authorized resume. */
-import { constants, closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync,
+import { constants, closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync,
   openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -413,5 +413,76 @@ export class SkillEffects {
     const value = { ...local.value }
     if (value.bytes?.blobName) value.bytes = this.store.readBlob(value.bytes.blobName, value.bytes)
     return value
+  }
+}
+
+// A team execution can only be taken once. The pending index contains just
+// enough to query its receipt after restart, never a fence, grant or material.
+export class TeamExecutionJournal {
+  constructor(root, subject) {
+    this.subject = skillDigest(subject)
+    if (!existsSync(root)) {
+      const parent = resolve(root, '..')
+      privateDirectory(parent)
+      try { mkdirSync(root, { mode: 0o700 }) } catch (e) { if (e.code !== 'EEXIST') throw e }
+      syncDirectory(parent)
+    }
+    privateDirectory(root)
+    let parent = root
+    for (const part of ['team-nodes', this.subject, 'pending']) {
+      const path = resolve(parent, part)
+      try { mkdirSync(path, { mode: 0o700 }) } catch (e) { if (e.code !== 'EEXIST') throw e }
+      privateDirectory(path); syncDirectory(parent)
+      if (part === 'pending') this.pending = path
+      else this.directory = path
+      parent = path
+    }
+  }
+  key(command) { return skillDigest([this.subject, command.executionId]) }
+  claim(command) {
+    privateDirectory(this.directory)
+    const path = resolve(this.directory, this.key(command)), hash = skillDigest(command)
+    try { writePrivate(path, Buffer.from(hash)) }
+    catch (e) {
+      if (e.code !== 'EEXIST') throw e
+      if (readPrivate(path, 64).toString() !== hash) fail('SKILL_TEAM_CONFLICT')
+      return false
+    }
+    syncDirectory(this.directory)
+    return true
+  }
+  inputs() {
+    privateDirectory(this.directory)
+    return mkdtempSync(resolve(this.directory, 'inputs-'))
+  }
+  mount(directory, ref, bytes) {
+    privateDirectory(directory)
+    if (!skillId(ref.refId)) fail('SKILL_TEAM_CONFLICT')
+    const path = resolve(directory, ref.refId)
+    writePrivate(path, bytes); verifyPrivateBlob(path, ref)
+  }
+  remember(command, binding) {
+    privateDirectory(this.pending)
+    const temp = resolve(this.directory, `intent-${randomUUID()}`)
+    writePrivate(temp, Buffer.from(skillCanonicalJson({ command, binding })))
+    renameSync(temp, resolve(this.pending, this.key(command)))
+    syncDirectory(this.pending)
+  }
+  unresolved(command = null) {
+    privateDirectory(this.pending)
+    const names = command ? [this.key(command)] : readdirSync(this.pending)
+    return names.flatMap(name => {
+      if (!skillSha(name)) fail('SKILL_TEAM_CONFLICT')
+      let record
+      try { record = parseSkillJson(readPrivate(resolve(this.pending, name))) }
+      catch (error) { if (error.code === 'ENOENT') return []; throw error }
+      if (name !== this.key(record.command) || readPrivate(resolve(this.directory, name), 64).toString() !== skillDigest(record.command)) fail('SKILL_TEAM_CONFLICT')
+      return record
+    })
+  }
+  settled(command) {
+    privateDirectory(this.pending)
+    try { unlinkSync(resolve(this.pending, this.key(command))) } catch (e) { if (e.code !== 'ENOENT') throw e }
+    syncDirectory(this.pending)
   }
 }

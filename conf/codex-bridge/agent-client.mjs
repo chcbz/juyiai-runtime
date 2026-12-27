@@ -4279,13 +4279,14 @@ export const refreshMeasuredSkills = async state => {
 
 export const bindMeasuredSkillSession = (state, binding) => {
   if (!state || state.disposed) return false
-  if (!binding) { state.skillRegistry?.setSession(null); state.skillInstallManager?.bindSession(null); return false }
+  if (!binding) { state.conversationNativeLane?.teamNode?.stop(); state.skillRegistry?.setSession(null); state.skillInstallManager?.bindSession(null); return false }
   const identity = state.profile.runtimeIdentity
   if (!identity || binding.scope.tenantId !== identity.tenantId || binding.scope.clientId !== identity.clientId
       || binding.scope.agentId !== identity.canonicalAgentId || binding.fence.installationId !== identity.installationId
       || binding.fence.runtimeInstanceId !== state.profile.runtimeInstanceId) throw new AgentProtocolError('SKILL_SESSION_SCOPE_MISMATCH', 'Authenticated skill subject mismatch')
   state.skillInstallManager?.bindSession(binding)
   if (!state.skillRegistry || JSON.stringify(state.skillRegistry.scope) !== JSON.stringify(binding.scope)) {
+    state.conversationNativeLane?.teamNode?.stop()
     state.skillRegistry?.setSession(null)
     const localRunner = createLocalScriptRunner({ loadReadback: loadLocalRunnerReadback })
     state.skillRunners = new Map([
@@ -4298,6 +4299,8 @@ export const bindMeasuredSkillSession = (state, binding) => {
       state.conversationNativeLane = new SkillConversationLane({ apiOrigin: state.profile.workspaceFileApiOrigin,
         rootDir: state.profile.workspaceFileRootDir, agentId: state.profile.agentId, runtimeInstanceId: state.profile.runtimeInstanceId,
         scope: binding.scope, registry: state.skillRegistry, runners: state.skillRunners,
+        teamSyntheticOrigin: process.env.CYF_TEAM_NODE_SYNTHETIC_ORIGIN, installationId: identity.installationId,
+        teamPromotion: process.env.CYF_TEAM_NODE_SYNTHETIC_PROMOTION === '1',
         runNative: async request => {
           const profileRuntime = state.nativeExecutionProfileRuntime
           if (!profileRuntime) throw new AgentProtocolError('NATIVE_EXECUTION_PROFILE_UNAVAILABLE', 'Isolated execution profile is unavailable')
@@ -5443,6 +5446,7 @@ export const stopNativeConversationPoller = state => {
   if (!state) return
   cancelDiscovery(state)
   hostSkillSlots.waiters.delete(state.conversationNativeWakeup?.slotWake)
+  state.conversationNativeLane?.teamNode?.stop()
   state.conversationNativeWakeup?.stop()
   state.conversationNativeWakeup = null
   clearInterval(state.conversationNativePollTimer)
