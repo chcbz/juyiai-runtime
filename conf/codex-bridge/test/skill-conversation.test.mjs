@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, rmSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
+import { NativeConversationWakeup } from '../native-conversation-wakeup.mjs'
 import { SkillConversationLane, SkillExecutionSlots, parseSkillInputSnapshot, validateCommittedSkillResult, skillCommandFromWire } from '../skill-conversation.mjs'
 import { skillDigest, skillHash, skillCanonicalJson } from '../skill-executor.mjs'
 import { SkillExecutionStore } from '../skill-execution-store.mjs'
@@ -1205,6 +1206,111 @@ async function dualInbox(t, { isolated = false } = {}) {
   lane.teamNode.execute = async c => { started.push(c.executionId) }
   return { lane, live, pages, requests, started, errors, ordinary, team }
 }
+
+function discoveryClock(lane, live) {
+  let now = 0, timer = null, current = true
+  const errors = []
+  lane.now = () => now
+  const loop = new NativeConversationWakeup({
+    eventDriven: true, now: lane.now, current: () => current,
+    nextRecoveryAt: () => lane.nextRecoveryAt(), nextTeamDiscoveryAt: () => lane.teamDiscoveryAt ?? Infinity,
+    poll: options => lane.poll({ ...options, live }), onError: error => errors.push(error),
+    schedule(fn, delay) {
+      assert.equal(timer, null, 'only one timer per session')
+      timer = { fn, at: now + delay }
+      return timer
+    },
+    cancel(handle) { assert.equal(handle, timer); timer = null }
+  })
+  if (live) { live.wake = () => loop.wake(); live.current = loop.current }
+  return { loop, errors, timer: () => timer, replace: () => { current = false }, async tick(at) {
+    assert.equal(timer?.at, at)
+    const { fn } = timer
+    timer = null; now = at; fn()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(errors, [])
+  } }
+}
+
+test('idle team declarations renew by real GET past five minutes, without polling the ordinary inbox', async t => {
+  const { lane, live, pages, requests, errors } = await dualInbox(t)
+  pages.ordinary = pages.team = () => ({ items: [] })
+  const clock = discoveryClock(lane, live)
+  await clock.loop.start()
+  assert.deepEqual(requests, ['ordinary', 'team'])
+  clock.loop.arm(15000)
+  await clock.tick(15000)
+  assert.equal(requests.length, 2, 'recovery must not renew or discover')
+  for (const at of [120000, 240000, 360000]) await clock.tick(at)
+  assert.deepEqual(requests, ['ordinary', 'team', 'team', 'team', 'team'])
+  assert.deepEqual(errors, [])
+  const queued = clock.timer()
+  clock.loop.stop(); queued.fn()
+  assert.equal(clock.timer(), null)
+  assert.equal(requests.length, 5)
+
+  const plain = fixture(t)
+  plain.emptyInbox()
+  const idle = discoveryClock(plain.lane)
+  await idle.loop.start()
+  assert.deepEqual(plain.calls, ['/internal/agent/executions/commands'])
+  assert.deepEqual(idle.errors, [])
+  assert.equal(idle.timer(), null)
+})
+
+test('full host and repeated ordinary hints cannot starve a team GET or bypass slot admission', async t => {
+  const { lane, live, requests, started, errors } = await dualInbox(t)
+  const clock = discoveryClock(lane, live)
+  const token = live.slots.acquire(false)
+  await clock.loop.start()
+  assert.deepEqual(requests, ['team'])
+  const waiter = live.slots.waiters.get(live.wake)
+  assert.ok(waiter)
+  // An incoming team page and ordinary hints coalesce under slot pressure.
+  clock.loop.wake(); await clock.tick(0)
+  lane.active = true
+  await clock.tick(120000)
+  assert.equal(requests.length, 1)
+  lane.active = false
+  for (const at of [123000, 243000, 363000]) {
+    await clock.tick(at)
+    await clock.tick(at) // late page wake while full
+  }
+  assert.deepEqual(requests, ['team', 'team', 'team', 'team'])
+  assert.deepEqual(started, [])
+  assert.deepEqual(errors, [])
+  assert.equal(live.slots.waiters.get(live.wake), waiter)
+  live.slots.release(token)
+  await clock.tick(363000)
+  assert.deepEqual(requests.slice(4), ['ordinary', 'team'])
+  assert.deepEqual(started, ['pwe_1'])
+  clock.loop.stop()
+})
+
+test('a stalled team GET is replaced at renewal; session stop aborts it and stale timers cannot discover', async t => {
+  const { lane, live, pages, requests, started } = await dualInbox(t)
+  const clock = discoveryClock(lane, live)
+  const gate = Promise.withResolvers(), signals = []
+  pages.ordinary = () => ({ items: [] })
+  pages.team = () => gate.promise
+  const request = lane.request
+  lane.request = (...args) => {
+    if (args[4]?.teamNode) signals.push(args[4].signal)
+    return request(...args)
+  }
+  await clock.loop.start()
+  await clock.tick(120000)
+  assert.equal(signals[0].aborted, true)
+  assert.equal(signals[1].aborted, false)
+  clock.replace(); lane.teamNode.stop()
+  assert.equal(signals[1].aborted, true)
+  await clock.tick(240000)
+  gate.resolve({ items: [] })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(requests, ['ordinary', 'team', 'team'])
+  assert.deepEqual(started, [])
+  assert.equal(clock.timer(), null)
+})
 
 test('fence-only canary cannot take a valid ordinary page, checkpoint, or usage delivery', async t => {
   const { lane, pages, requests, started, ordinary } = await dualInbox(t, { isolated: true })

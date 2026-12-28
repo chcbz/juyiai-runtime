@@ -124,6 +124,7 @@ export class TeamNode {
       tenantId, clientId, ownerJiacn, agentId, installationId: lane.teamInstallation, apiOrigin: lane.origin })
   }
   stop() {
+    this.lane.teamDiscoveryAt = 0
     this.session.abort()
     this.session = new AbortController()
     for (const entry of this.reads.values()) entry.notify?.()
@@ -139,29 +140,38 @@ export class TeamNode {
 
   // A live host can be woken by a late page. Keep at most one read per
   // protocol and session: a stalled GET must not block or multiply on hints.
-  async mixedPages(call, read) {
+  async mixedPages(call, read, renew, teamOnly) {
     const { live } = call
-    const fetchPage = async team => {
-      try { return await read(team) } catch (error) { return { team, error } }
+    const fetchPage = async (team, signal) => {
+      try { return await read(team, signal) } catch (error) { return { team, error } }
     }
     if (!live) return Promise.all([fetchPage(false), fetchPage(true)])
-    for (const [team, { call: prior }] of this.reads) {
-      if (prior.signal !== call.signal || prior.proof !== call.proof || !prior.live.current()) this.reads.delete(team)
+    for (const [team, { call: prior, controller }] of this.reads) {
+      // A stale read cannot renew the declaration. Abort only that GET,
+      // never the session or any running job.
+      if ((renew && team) || prior.signal !== call.signal || prior.proof !== call.proof || !prior.live.current()) {
+        controller?.abort()
+        this.reads.delete(team)
+      }
     }
     // Drain a late wake without starting a self-sustaining pair of new GETs.
     const ready = Promise.withResolvers()
     const drain = [...this.reads.values()].some(entry => entry.page)
-    for (const team of [false, true]) {
+    for (const team of teamOnly ? [true] : [false, true]) {
       let entry = this.reads.get(team)
       if (!entry) {
-        if (drain) continue
-        entry = { call }
+        if (drain && !(renew && team)) continue
+        const controller = team ? new AbortController() : null
+        entry = { call, controller }
         this.reads.set(team, entry)
-        fetchPage(team).then(page => {
+        fetchPage(team, team ? AbortSignal.any([call.signal, controller.signal]) : undefined).then(page => {
           if (this.reads.get(team) !== entry) return
           entry.page = page
           if (entry.notify) entry.notify()
           else if (live.current() && !call.signal.aborted && page.items?.length) {
+            // Under pressure retain just the wake, not a team-only page that
+            // would suppress ordinary discovery when the shared slot opens.
+            if (teamOnly && !live.slots.canDiscover()) this.reads.delete(team)
             // A page may finish during usage delivery; waking a BUSY poll loses the hint.
             this.lateWake = call
             this.flushWake()
@@ -171,6 +181,9 @@ export class TeamNode {
           }
         })
       }
+      // A renewal has no ordinary GET racing it. Use the late-page wake
+      // path so even a stalled renewal cannot pin the host poller.
+      if (teamOnly) return []
       entry.notify = ready.resolve
       if (entry.page) ready.resolve()
     }
