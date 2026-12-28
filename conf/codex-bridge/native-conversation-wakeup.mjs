@@ -1,10 +1,10 @@
 // Scheduling only. Used by native and file discovery; their existing processors own durable work.
 // One timer per lane; notifications during an active pass request a trailing discovery.
 export class NativeConversationWakeup {
-  constructor({ poll, nextRecoveryAt, hasMore = () => false, current, eventDriven,
+  constructor({ poll, nextRecoveryAt, nextTeamDiscoveryAt = () => Infinity, hasMore = () => false, current, eventDriven,
     onReport = () => {}, onError = () => {}, now = Date.now,
     schedule = setTimeout, cancel = clearTimeout }) {
-    Object.assign(this, { poll, nextRecoveryAt, hasMore, current, eventDriven, onReport, onError, now, schedule, cancel })
+    Object.assign(this, { poll, nextRecoveryAt, nextTeamDiscoveryAt, hasMore, current, eventDriven, onReport, onError, now, schedule, cancel })
     this.stopped = false; this.active = false; this.discovery = false; this.timer = null
     this.at = Infinity; this.generation = 0; this.discoveryRetryAt = Infinity; this.retryNotBefore = 0
   }
@@ -34,14 +34,19 @@ export class NativeConversationWakeup {
   async run() {
     if (this.stopped || this.active || !this.current()) return
     this.active = true
-    const discover = this.discovery || !this.eventDriven || this.discoveryRetryAt <= this.now()
+    const now = this.now()
+    const ordinary = this.discovery || !this.eventDriven || this.discoveryRetryAt <= now
+    const renewTeam = this.nextTeamDiscoveryAt() <= now
+    const discover = ordinary || renewTeam
     this.discovery = false
     try {
-      const report = await this.poll({ discover })
+      // A team deadline is discovery, not journal recovery. Don't poll the
+      // ordinary inbox just because the isolated declaration needs renewal.
+      const report = await this.poll(renewTeam ? { discover, renewTeam, teamOnly: !ordinary } : { discover })
       if (this.stopped) return
       if (report?.status === 'BUSY') {
         this.retryNotBefore = this.now() + 3000
-        if (discover) this.discoveryRetryAt = this.now() + 3000
+        if (ordinary) this.discoveryRetryAt = this.now() + 3000
       } else {
         this.retryNotBefore = 0
         if (discover) this.discoveryRetryAt = Infinity
@@ -51,7 +56,7 @@ export class NativeConversationWakeup {
     } catch (error) {
       if (!this.stopped) {
         this.retryNotBefore = this.now() + 3000
-        if (discover) this.discoveryRetryAt = this.now() + 3000
+        if (ordinary) this.discoveryRetryAt = this.now() + 3000
         this.onError(error)
       }
     } finally {
@@ -60,7 +65,7 @@ export class NativeConversationWakeup {
         let next
         try { next = this.nextRecoveryAt() }
         catch (error) { this.onError(error); next = this.now() + 3000 }
-        this.arm(this.discovery ? this.now() : Math.min(next, this.discoveryRetryAt,
+        this.arm(this.discovery ? this.now() : Math.min(next, this.discoveryRetryAt, this.nextTeamDiscoveryAt(),
           this.eventDriven ? Infinity : this.now() + 3000))
       }
     }

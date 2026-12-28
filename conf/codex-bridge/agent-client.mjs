@@ -5529,9 +5529,12 @@ export const startNativeConversationPoller = (profile, state) => {
   // A reconnect still fetches the inbox and rechecks pending files with fresh
   // headers. New lanes and stopped-writer flushes perform full discovery.
   const lane = state.conversationNativeLane
+  const teamFence = lane?.teamInstallation && lane.registry.fence
   const loop = new NativeConversationWakeup({
     eventDriven: state.nativeWorkNotifications === 1,
-    current: () => state.conversationNativeWakeup === loop && state.ws?.readyState === WebSocketClient.OPEN && !state.processor.paused,
+    current: () => state.conversationNativeWakeup === loop && state.ws?.readyState === WebSocketClient.OPEN && !state.processor.paused &&
+      (!teamFence || (state.conversationNativeLane === lane && lane.registry.fence === teamFence)),
+    nextTeamDiscoveryAt: () => lane?.teamDiscoveryAt ?? Infinity,
     nextRecoveryAt: () => Math.min(lane?.nextRecoveryAt?.() ?? Infinity, state.chatUsageDelivery?.nextRecoveryAt() ?? Infinity),
     hasMore: () => lane?.discoveryHasMore === true,
     poll: async options => {

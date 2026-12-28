@@ -191,6 +191,7 @@ export class SkillConversationLane extends SkillUsageDelivery {
       // execution adapter and installed-skill registry. No wire flag opts in.
       this.teamOnly = typeof runNative !== 'function' || typeof registry.requireExact !== 'function'
       this.teamInstallation = installationId
+      this.teamDiscoveryAt = 0
       this.teamPromotion = teamPromotion === true
     }
     this.registry = registry; this.runners = runners; this.active = false; this.onCommitted = onCommitted; this.onFailed = onFailed
@@ -255,7 +256,7 @@ export class SkillConversationLane extends SkillUsageDelivery {
     return at
   }
 
-  async poll({ discover = true, live = null } = {}) {
+  async poll({ discover = true, live = null, renewTeam = false, teamOnly = false } = {}) {
     if (this.active) return { status: 'BUSY', processed: 0, deferred: 0, executionErrors: [] }
     this.active = true
     let admitted = false
@@ -264,8 +265,13 @@ export class SkillConversationLane extends SkillUsageDelivery {
       // A notification is only a hint. When neither class can start, keep
       // a single rediscovery per lane instead of rebuilding an authenticated page.
       // Register synchronously before awaiting usage delivery to avoid lost wakes.
-      if (discover && live && !live.slots.canDiscover() && live.current()) {
+      const full = discover && !!live && !live.slots.canDiscover() && live.current()
+      const renew = renewTeam && discover && !!live && !!this.teamInstallation
+      const teamPageOnly = renew && (teamOnly || full)
+      if (full && !(renew && teamOnly)) {
         live.slots.wait(live, () => live.current() && live.slots.canDiscover(), () => !this.jobs.size, true)
+      }
+      if (full && !renew) {
         const usageErrors = this.teamOnly ? [] : await this.deliverPendingUsage()
         return { status: 'DEFERRED', processed: 0, deferred: 1, executionErrors: [],
           ...(usageErrors.length ? { usageErrors } : {}) }
@@ -276,13 +282,17 @@ export class SkillConversationLane extends SkillUsageDelivery {
       }
       const teamCall = this.teamNode?.begin(live)
       const mixed = !!teamCall && !this.teamOnly
-      const read = async team => {
+      const read = async (team, signal) => {
+        // Only an actual negotiated GET advances this deadline. Ordinary
+        // hints, saturated slots and recovery passes cannot postpone it.
+        if (team && live) this.teamDiscoveryAt = this.now() + 120000
         const requestedAtMs = Date.now(), started = performance.now()
-        const page = await this.request(`${BASE}/commands`, 'GET', undefined, [200], team ? teamCall : undefined)
+        const call = team ? (signal ? { ...teamCall, signal } : teamCall) : undefined
+        const page = await this.request(`${BASE}/commands`, 'GET', undefined, [200], call)
         if (!object(page) || !Array.isArray(page.items) || page.items.length > 16) fail('SKILL_INBOX_INVALID')
         return { team, items: page.items, requestedAtMs, returnedAtMs: Date.now(), requestMs: performance.now() - started }
       }
-      const pages = !discover ? [] : mixed ? await this.teamNode.mixedPages(teamCall, read) : [await read(!!teamCall)]
+      const pages = !discover ? [] : mixed ? await this.teamNode.mixedPages(teamCall, read, renew, teamPageOnly) : [await read(!!teamCall)]
       this.teamNode?.check(teamCall)
       const commands = new Map(this.teamOnly ? [] : this.pendingCommands().map(command => [command.executionId, command]))
       const inboxErrors = []
@@ -333,8 +343,8 @@ export class SkillConversationLane extends SkillUsageDelivery {
       const pendingErrors = this.teamOnly ? [] : this.pendingCommandErrors || []
       const executionErrors = [...pendingErrors.map(({ executionId, error }) => ({ executionId, code: error.code })), ...inboxErrors]
       const proof = JSON.stringify(this.headers())
-      // A recovery-only pass has no inbox page and cannot supersede its waiter.
-      if (live && discover) live.slots.waiters.delete(live.wake)
+      // Neither recovery nor a team-only refresh supersedes an ordinary waiter.
+      if (live && discover && !teamPageOnly) live.slots.waiters.delete(live.wake)
       const blocked = new Map()
       const canStart = (scope, program) => !this.busyScopes.has(scope) && live.slots.available(program)
       const ordered = mixed ? interleave(commands, teams, this.teamNode.teamFirst) : commands.values()
