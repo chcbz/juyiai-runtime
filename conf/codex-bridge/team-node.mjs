@@ -116,12 +116,76 @@ export class TeamNode {
     this.lane = lane
     this.session = new AbortController()
     this.nextAt = Infinity
+    this.reads = new Map()
+    this.teamFirst = false
     const { tenantId, clientId, ownerJiacn, agentId } = lane.scope
     requireTeam([tenantId, clientId, ownerJiacn, agentId].every(v => typeof v === 'string' && v.trim()) && agentId === lane.agentId)
     this.journal = new TeamExecutionJournal(dirname(lane.root), {
       tenantId, clientId, ownerJiacn, agentId, installationId: lane.teamInstallation, apiOrigin: lane.origin })
   }
-  stop() { this.session.abort(); this.session = new AbortController() }
+  stop() {
+    this.session.abort()
+    this.session = new AbortController()
+    for (const entry of this.reads.values()) entry.notify?.()
+    this.reads.clear()
+    this.lateWake = null
+  }
+  flushWake() {
+    if (this.lane.active || !this.lateWake) return
+    const { live, signal } = this.lateWake
+    this.lateWake = null
+    if (!signal.aborted && live.current()) live.wake()
+  }
+
+  // A live host can be woken by a late page. Keep at most one read per
+  // protocol and session: a stalled GET must not block or multiply on hints.
+  async mixedPages(call, read) {
+    const { live } = call
+    const fetchPage = async team => {
+      try { return await read(team) } catch (error) { return { team, error } }
+    }
+    if (!live) return Promise.all([fetchPage(false), fetchPage(true)])
+    for (const [team, { call: prior }] of this.reads) {
+      if (prior.signal !== call.signal || prior.proof !== call.proof || !prior.live.current()) this.reads.delete(team)
+    }
+    // Drain a late wake without starting a self-sustaining pair of new GETs.
+    const ready = Promise.withResolvers()
+    const drain = [...this.reads.values()].some(entry => entry.page)
+    for (const team of [false, true]) {
+      let entry = this.reads.get(team)
+      if (!entry) {
+        if (drain) continue
+        entry = { call }
+        this.reads.set(team, entry)
+        fetchPage(team).then(page => {
+          if (this.reads.get(team) !== entry) return
+          entry.page = page
+          if (entry.notify) entry.notify()
+          else if (live.current() && !call.signal.aborted && page.items?.length) {
+            // A page may finish during usage delivery; waking a BUSY poll loses the hint.
+            this.lateWake = call
+            this.flushWake()
+          } else {
+            this.reads.delete(team)
+            if (live.current() && !call.signal.aborted && page.error) live.onError?.(page.error)
+          }
+        })
+      }
+      entry.notify = ready.resolve
+      if (entry.page) ready.resolve()
+    }
+    await ready.promise
+    const pages = []
+    for (const [team, entry] of this.reads) {
+      entry.notify = null
+      if (entry.page) {
+        pages.push(entry.page)
+        this.reads.delete(team)
+      }
+    }
+    return pages
+  }
+
   begin(live) {
     const call = { teamNode: true, requestId: randomUUID(), signal: this.session.signal, live,
       proof: JSON.stringify(this.lane.headers()) }

@@ -1179,3 +1179,127 @@ test('async effect: release the only slot, recover on a fresh lane, never submit
   now += 60000; await tick(lane); assert.equal(queries, 2); assert.equal(submitted, 1)
   assert.deepEqual(errors, []); assert.equal(f.serverManifest()?.data.summary, 'SUCCEEDED')
 })
+
+async function dualInbox(t, { isolated = false } = {}) {
+  const { options, c } = fixture(t)
+  const origin = 'http://127.0.0.1:18122'
+  const fence = { installationId: 'installation', hostId: 'host', runtimeInstanceId: 'runtime', sessionGeneration: '1' }
+  const lane = new SkillConversationLane({ ...options, apiOrigin: origin, teamSyntheticOrigin: origin,
+    installationId: fence.installationId, registry: { ...options.registry, fence }, runNative: isolated ? null : options.runNative })
+  const requests = [], started = [], errors = []
+  const ordinary = wireCommand(c)
+  const team = { schema: 'team-node-1', executionId: 'team_1', messageId: 'msg', commandId: 'cmd', runId: 'run', actorAgentId: 'agent' }
+  const pages = { ordinary: () => ({ items: [ordinary] }), team: () => ({ items: [team] }) }
+  const live = { current: () => true, slots: new SkillExecutionSlots(1), settled() {}, wake() {},
+    onError: e => errors.push(e), onIssue: e => errors.push(e) }
+  lane.request = async (path, method, body, statuses, call) => {
+    assert.equal(path, '/internal/agent/executions/commands')
+    assert.equal(method, 'GET')
+    const name = call?.teamNode ? 'team' : 'ordinary'
+    requests.push(name)
+    return pages[name]()
+  }
+  await lane.poll({ discover: false })
+  assert.deepEqual(requests, [])
+  lane.process = async c => { started.push(c.executionId) }
+  lane.teamNode.execute = async c => { started.push(c.executionId) }
+  return { lane, live, pages, requests, started, errors, ordinary, team }
+}
+
+test('fence-only canary cannot take a valid ordinary page, checkpoint, or usage delivery', async t => {
+  const { lane, pages, requests, started, ordinary } = await dualInbox(t, { isolated: true })
+  lane.pendingCommands = lane.deliverPendingUsage = () => assert.fail('ordinary recovery')
+  pages.team = () => ({ items: [ordinary] })
+  await partial(lane.poll(), 'SKILL_COMMAND_INVALID')
+  assert.equal(lane.nextRecoveryAt(), Infinity)
+  await lane.poll({ discover: false })
+  assert.deepEqual(requests, ['team'])
+  assert.deepEqual(started, [])
+})
+
+test('two full negotiated inboxes share one slot fairly; a full host and recovery never rediscover', async t => {
+  const { lane, live, pages, requests, started, errors, team, ordinary } = await dualInbox(t)
+  for (const [name, cmd] of Object.entries({ team, ordinary })) {
+    pages[name] = () => ({ items: Array.from({ length: 16 }, (_, i) => ({ ...cmd, executionId: name + i })) })
+  }
+  const token = live.slots.acquire(false)
+  assert.equal((await lane.poll({ live })).status, 'DEFERRED')
+  assert.equal(requests.length, 0)
+  live.slots.release(token)
+  for (let i = 0; i < 4; i++) {
+    const result = await lane.poll({ live })
+    assert.equal(result.processed, 1)
+    assert.equal(result.deferred, 31)
+    assert.equal(lane.discoveryHasMore, true)
+    await Promise.all(lane.jobs.values())
+  }
+  assert.deepEqual(started, ['ordinary0','team0','ordinary0','team0'])
+  assert.deepEqual(errors, [])
+  assert.equal(requests.length, 8)
+})
+
+test('a stalled inbox cannot hold a live poll or multiply GETs; a late page wakes only its session', async t => {
+  for (const slow of ['ordinary', 'team']) {
+    const { lane, live, pages, requests, started, team, ordinary } = await dualInbox(t)
+    const gate = Promise.withResolvers(), wake = Promise.withResolvers()
+    pages[slow] = () => gate.promise
+    live.wake = wake.resolve
+    for (let i = 0; i < 2; i++) {
+      assert.equal((await lane.poll({ live })).processed, 1)
+      await Promise.all(lane.jobs.values())
+    }
+    assert.equal(requests.filter(name => name === slow).length, 1)
+    const late = slow === 'team' ? team : ordinary
+    gate.resolve({ items: [late] })
+    await wake.promise
+    await lane.poll({ live })
+    await Promise.all(lane.jobs.values())
+    assert.equal(started.at(-1), late.executionId)
+    assert.equal(requests.length, 3)
+  }
+})
+
+test('mixed page transport, size or decoder failure does not divert or suppress the healthy queue', async t => {
+  const { lane, pages, started, team, ordinary } = await dualInbox(t)
+  const healthy = { ...pages }
+  for (const bad of ['ordinary','team']) {
+    const good = bad === 'team' ? ordinary : team
+    for (const invalid of [() => { throw Error('lost page') }, () => ({ items: Array(17).fill(good) }),
+      () => ({ items: [{ ...good, executionId: 'wrong_protocol' }] })]) {
+      Object.assign(pages, healthy, { [bad]: invalid })
+      const result = await lane.poll()
+      assert.equal(result.status, 'PARTIAL')
+      assert.deepEqual(started.splice(0), [good.executionId])
+    }
+  }
+  Object.assign(pages, healthy, { team: () => ({ items: [{ ...team, executionId: ordinary.executionId }] }) })
+  await assert.rejects(lane.poll(), { code: 'SKILL_STORE_IDENTITY_CONFLICT' })
+  assert.deepEqual(started, [])
+})
+
+test('mixed discovery defers late wake until idle and drops both blocked reads on session stop', async t => {
+  const { lane, pages, team, live, started } = await dualInbox(t)
+  const gate = Promise.withResolvers(), usage = Promise.withResolvers(), delivering = Promise.withResolvers()
+  let wakes = 0
+  live.wake = () => { assert.equal(lane.active, false); wakes++ }
+  pages.team = () => gate.promise
+  lane.deliverPendingUsage = () => { delivering.resolve(); return usage.promise }
+  const first = lane.poll({ live })
+  await delivering.promise
+  gate.resolve({ items: [team] })
+  await new Promise(resolve => setImmediate(resolve))
+  usage.resolve([])
+  await first
+  assert.equal(wakes, 1)
+  lane.teamNode.stop()
+  const blocked = Promise.withResolvers(), reading = Promise.withResolvers()
+  pages.ordinary = pages.team = () => { reading.resolve(); return blocked.promise }
+  const pending = lane.poll({ live })
+  await reading.promise
+  lane.teamNode.stop()
+  await assert.rejects(pending, { code: 'SKILL_TEAM_INACTIVE' })
+  blocked.resolve({ items: [team] })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(started, ['pwe_1'])
+  assert.equal(wakes, 1)
+})

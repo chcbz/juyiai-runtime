@@ -66,7 +66,7 @@ def check_shape(ctx):
     require(expected == set(ctx['outputPorts']) | kept)
     require(kinds.count('UPSTREAM') == (len(work) if final else 0))
     if ctx['template'] == 'notice:1':
-        require(not kept and kinds.count('SOURCE') == (0 if final else 1))
+        require(not kept and (final or 'INSTRUCTION' not in kinds) and kinds.count('SOURCE') == (0 if final else 1))
     else:
         require(1 <= kinds.count('SOURCE') <= 2 and 'DECISION' not in kinds)
 
@@ -112,7 +112,7 @@ def extract(node, ref, text):
     return {'card': card}, [provenance(r['fieldId'], [ref], 'KEEP', '原文摘录') for r in card]
 
 
-def merge_notice(upstream, decisions):
+def merge_notice(upstream, decisions, reword):
     require(len(upstream) == 2)
     fields = {}
     for ref, raw in upstream.items():
@@ -147,13 +147,34 @@ def merge_notice(upstream, decisions):
         values[name] = value
         evidence.append(provenance(name, refs, 'REPLACE' if replaced else 'KEEP', reason))
     require(set(values) <= {'time','location','bring','registration'})
-    notice = '活动通知：' + '，'.join(values[k] for k in ['time','location','bring','registration'] if k in values) + '。'
+    heading = '活动安排：' if reword else '活动通知：'
+    notice = heading + '，'.join(values[k] for k in ['time','location','bring','registration'] if k in values) + '。'
     require(len(notice) <= 120)
     basis = '\n'.join(f"{e['fieldId']}：{values[e['fieldId']]}（{e['reason']}）" for e in evidence)
+    if reword:
+        basis = '活动安排依据：\n' + basis
     return {'basis': basis, 'notice': notice}, evidence
 
 
-def campaign(ctx, sources, upstream, retained, instructions):
+def revision_targets(ctx, instructions):
+    # One normalized instruction per ref. Never interpret free text, or let a
+    # merge-only instruction change an upstream draft. Check before admission.
+    directives = {'调整统一措辞': 'merge'}
+    if ctx['template'] in ('campaign:1', 'campaign-trio:1'):
+        directives.update({'分镜：改为户外场景': 'shots', '调整分镜': 'shots',
+                           '只改分镜：增加户外场景': 'shots', '调整社群': 'social'})
+    if ctx['template'] == 'campaign-trio:1':
+        directives['调整答疑'] = 'faq'
+    targets = {directives[i] for i in instructions}
+    if ctx['kind'] == 'WORK':
+        target = 'faq' if ctx['nodeId'] == 'questions' else ctx['nodeId']
+        require('merge' not in targets and (not targets or target in targets))
+    else:
+        require(targets <= {'merge', *ctx['outputPorts']})
+    return targets
+
+
+def campaign(ctx, sources, upstream, targets):
     trio = ctx['template'] == 'campaign-trio:1'
     brief = '\n'.join(sources.values())
     date = re.search(r'\d{1,2} *月 *\d{1,2} *日', brief)
@@ -161,31 +182,37 @@ def campaign(ctx, sources, upstream, retained, instructions):
     day = date.group()
     timeline = [dict(startMs=0, endMs=15000, visual='折叠水杯展开', caption=day + '预告'),
                 dict(startMs=15000, endMs=30000, visual='轻便折叠水杯', caption='预约入口见群公告')]
-    revision = [dict(row, visual='户外：' + row['visual']) for row in timeline]
-    if instructions:
-        require(all('分镜' in i for i in instructions) and ctx['nodeId'] in ('shots', 'merge'))
-        timeline = revision
     drafts = {'draft': day + '预告：轻便折叠水杯，预约入口见群公告。', 'timeline': timeline,
               'answers': '问：价格？答：未定价。问：如何预约？答：预约入口见群公告。'}
+    revisions = {'draft': '群友们，' + day + '轻便折叠水杯预告来了！预约入口见群公告。',
+                 'timeline': [dict(row, visual='户外：' + row['visual']) for row in timeline],
+                 'answers': '问：如何预约轻便折叠水杯？答：预约入口见群公告。问：售价是多少？答：未定价。'}
     ports = {'social': 'draft', 'shots': 'timeline'}
     if trio:
         ports['faq'] = 'answers'
     if ctx['kind'] == 'WORK':
-        port = {**ports, 'questions': 'answers'}[ctx['nodeId']]
-        require(port in ports.values() and not upstream)
-        return {port: drafts[port]}, [provenance('brief', sources, 'KEEP', '共同简报')]
-    require(len(upstream) == len(ports))
-    # Match by the exact synthetic upstream values, not by guessing a port
-    # from an opaque input ID. A missing or modified draft blocks the merge.
-    resolved = {ref: parse(v) if v.startswith('[') else v for ref, v in upstream.items()}
-    if revision in resolved.values():
-        timeline = drafts['timeline'] = revision
-    require(all(drafts[p] in resolved.values() for p in ports.values()))
-    final = {'social': '新品快讯｜' + drafts['draft'], 'faq': '预约答疑｜' + drafts['answers'],
-             'shots': [dict(row, visual='特写：' + row['visual']) for row in timeline]}
-    for port, content in retained.items():
-        require(port in ports and (parse(content) if port == 'shots' else content) == final[port])
-    return {p: final[p] for p in ports if p not in retained}, [
+        port = ctx['outputPorts'][0]
+        value = revisions[port] if targets else drafts[port]
+        return {port: value}, [provenance('brief', sources, 'KEEP', '共同简报')]
+    reword = 'merge' in targets
+    # FINAL may have no instruction, or a previous edit on another port. Only
+    # accept the exact supported upstream values, never infer roles from ref IDs.
+    resolved = [parse(v) if v.startswith('[') else v for v in upstream.values()]
+    for target, port in ports.items():
+        if revisions[port] in resolved:
+            drafts[port] = revisions[port]
+        require(drafts[port] in resolved and (target not in targets or drafts[port] == revisions[port]))
+    # RETAINED is the already verified original delivery, not a draft to render
+    # or compare with today's wording. It stays out of the output manifest.
+    final = {}
+    for port in ctx['outputPorts']:
+        if port == 'shots':
+            prefix = '新品预告｜特写：' if reword else '特写：'
+            final[port] = [dict(row, visual=prefix + row['visual']) for row in drafts['timeline']]
+        else:
+            prefix = '新品预告｜' if reword else {'social': '新品快讯｜', 'faq': '预约答疑｜'}[port]
+            final[port] = prefix + drafts[ports[port]]
+    return final, [
         provenance('brief', sources, 'KEEP', '共同简报'), provenance('drafts', upstream, 'KEEP', '统一核对')]
 
 
@@ -198,23 +225,23 @@ def main():
     require(input() == 'MOUNT')
     refs = ctx['inputManifest']
     content = mount(refs)
+    targets = revision_targets(ctx, (content[r['refId']] for r in refs if r['kind'] == 'INSTRUCTION'))
     send({'mountedRefs': refs})
     require(input() == 'START')
     def group(kind):
         return {r['refId']: content[r['refId']] for r in refs if r['kind'] == kind}
     sources, upstream = group('SOURCE'), group('UPSTREAM')
-    retained = {r['port']: content[r['refId']] for r in ctx['retained']}
     choices = [parse(v) for v in group('DECISION').values()]
     if ctx['template'] == 'notice:1':
         if ctx['kind'] == 'WORK':
             require(ctx['nodeId'] in ('base','change') and len(sources) == 1)
             outputs, fields = extract(ctx['nodeId'], *next(iter(sources.items())))
         else:
-            require(not sources and not retained)
-            outputs, fields = merge_notice(upstream, choices[0] if choices else [])
+            require(not sources)
+            outputs, fields = merge_notice(upstream, choices[0] if choices else [], 'merge' in targets)
     else:
         require(ctx['template'] in ('campaign:1','campaign-trio:1') and not choices)
-        outputs, fields = campaign(ctx, sources, upstream, retained, group('INSTRUCTION').values())
+        outputs, fields = campaign(ctx, sources, upstream, targets)
     require(sorted(outputs) == ctx['outputPorts'])
     send(dict(outputs=outputs, fieldMap=fields))
 
