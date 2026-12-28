@@ -213,7 +213,7 @@ async function campaign(t, trio) {
   assert.doesNotMatch(JSON.stringify(final.files), /最低|赠品/)
   const timeline = JSON.parse(final.files['shots.json'])
   assert.equal(timeline.reduce((at, row) => { assert.equal(at, row.startMs); assert.ok(row.endMs > at); return row.endMs }, 0), 30000)
-  if (trio) { assert.match(final.files['faq.txt'], /未定价/); return }
+  if (trio) { assert.match(final.files['faq.txt'], /未定价/); return { social, shots, questions: tasks[2], final } }
   const kept = { refId: 'saved', kind: 'RETAINED', value: text }
   const { kind, ...meta } = material(kept)
   const revision = fake(t, { nodeId: 'merge', id: 'revision', generation: '2', template, inputs: [...shared, kept, ...inputs.slice(2)],
@@ -432,9 +432,116 @@ test('an explicit synthetic shot revision changes only the selected port; reused
   assert.match(final.files['shots.json'], /户外/)
 })
 
+test('campaign revisions select only the requested WORK and FINAL ports and preserve older official bytes', async t => {
+  for (const trio of [false, true]) {
+    const template = trio ? 'campaign-trio:1' : 'campaign:1'
+    const previous = await campaign(t, trio)
+    const ports = [
+      ['shots','shots','timeline.json',trio ? '调整分镜' : '分镜：改为户外场景', /户外/],
+      ['social','social','draft.txt','调整社群', /群友们/]
+    ]
+    if (trio) ports.push(['faq','questions','answers.txt','调整答疑', /售价是多少/])
+    const official = { ...previous.final.files, 'social.txt': '旧版正式文案｜' + previous.final.files['social.txt'] + '\r\n' }
+    for (const [target, nodeId, filename, value, pattern] of ports) {
+      const instruction = { refId: 'directive', kind: 'INSTRUCTION', value }
+      const revised = fake(t, { template, nodeId, generation: '2', ports: [filename.split('.')[0]], inputs: [...shared, instruction] })
+      assert.equal((await revised.run()).status, 'PROGRESSED')
+      assert.notEqual(revised.files[filename], previous[nodeId].files[filename])
+      assert.match(revised.files[filename], pattern)
+      previous[nodeId] = revised
+      const retained = [], inputs = [...shared]
+      // FINAL can receive only the changed upstream, without an instruction.
+      if (trio) inputs.push(instruction)
+      for (const [port, node, file] of ports) {
+        if (target !== port) {
+          const kept = { refId: 'kept_' + port, kind: 'RETAINED', value: official[port + (port === 'shots' ? '.json' : '.txt')] }
+          const { kind, ...meta } = material(kept)
+          retained.push({ ...meta, port, deliveryId: 'old_' + port })
+          inputs.push(kept)
+        }
+        inputs.push({ refId: 'up_' + node, kind: 'UPSTREAM', value: previous[node].files[file] })
+      }
+      inputs.sort((a,b) => a.refId.localeCompare(b.refId))
+      retained.sort((a,b) => a.port.localeCompare(b.port))
+      const final = fake(t, { template, nodeId: 'merge', generation: '2', inputs, retained, ports: [target] })
+      assert.equal((await final.run()).status, 'PROGRESSED')
+      const output = target + (target === 'shots' ? '.json' : '.txt')
+      assert.deepEqual(Object.keys(final.files), [output, 'team-evidence-v1.json'])
+      assert.match(final.files[output], pattern)
+      const evidence = JSON.parse(final.files['team-evidence-v1.json'])
+      assert.deepEqual(evidence.outputs.map(r => r.port), [target])
+      assert.deepEqual(evidence.usedRefs.filter(r => r.kind === 'RETAINED'), inputs.filter(r => r.kind === 'RETAINED').map(material))
+      official[output] = final.files[output]
+    }
+  }
+})
+
+test('merge-only wording edits reuse all original upstreams and preserve decisions, facts and timing', async t => {
+  const directive = { refId: 'directive', kind: 'INSTRUCTION', value: '调整统一措辞' }
+  const { final } = await notice(t, '15:30')
+  const revised = fake(t, { nodeId: 'merge', generation: '2', inputs: [...final.inputs, directive],
+    decisions: JSON.parse(final.inputs.find(r => r.kind === 'DECISION').value), ports: ['basis','notice'] })
+  assert.equal((await revised.run()).status, 'PROGRESSED')
+  assert.equal(revised.files['notice.txt'], final.files['notice.txt'].replace('活动通知', '活动安排'))
+  assert.equal(revised.files['basis.txt'], '活动安排依据：\n' + final.files['basis.txt'])
+  for (const trio of [false, true]) {
+    const { final } = await campaign(t, trio)
+    const { template, outputPorts } = final.context
+    const revised = fake(t, { nodeId: 'merge', generation: '2', template, ports: outputPorts,
+      inputs: [...shared, directive, ...final.inputs.slice(shared.length)] })
+    assert.equal((await revised.run()).status, 'PROGRESSED')
+    for (const port of outputPorts) {
+      const file = port === 'shots' ? 'shots.json' : port + '.txt'
+      assert.match(revised.files[file], /新品预告｜/)
+      assert.notEqual(revised.files[file], final.files[file])
+    }
+    assert.equal(revised.files['shots.json'].replaceAll('新品预告｜', ''), final.files['shots.json'])
+    assert.match(revised.files['social.txt'], /预约入口见群公告/)
+    if (trio) assert.match(revised.files['faq.txt'], /未定价/)
+  }
+})
+
+test('trio accepts separate multi-target instructions and emits only revised social and FAQ over a retained timeline', async t => {
+  const template = 'campaign-trio:1'
+  const directives = ['调整社群','调整答疑'].map((value, i) => ({ refId: 'edit' + i, kind: 'INSTRUCTION', value }))
+  const { shots, final } = await campaign(t, true)
+  const kept = { refId: 'kept', kind: 'RETAINED', value: final.files['shots.json'] }
+  const { kind, ...meta } = material(kept)
+  const inputs = [...shared, ...directives, { refId: 'edit2', kind: 'INSTRUCTION', value: '调整统一措辞' }, kept,
+    { refId: 'up0', kind: 'UPSTREAM', value: shots.files['timeline.json'] }]
+  for (const [nodeId, port] of [['social','draft'],['questions','answers']]) {
+    const work = fake(t, { nodeId, template, ports: [port], inputs: [...shared, ...directives] })
+    assert.equal((await work.run()).status, 'PROGRESSED')
+    inputs.push({ refId: 'up' + nodeId, kind: 'UPSTREAM', value: work.files[port + '.txt'] })
+  }
+  inputs.sort((a,b) => a.refId.localeCompare(b.refId))
+  const merge = fake(t, { nodeId: 'merge', template, ports: ['faq','social'], inputs,
+    retained: [{ ...meta, port: 'shots', deliveryId: 'old_shots' }] })
+  assert.equal((await merge.run()).status, 'PROGRESSED')
+  assert.deepEqual(Object.keys(merge.files), ['faq.txt','social.txt','team-evidence-v1.json'])
+  assert.match(merge.files['faq.txt'], /^新品预告｜.*售价是多少.*未定价/)
+  assert.match(merge.files['social.txt'], /^新品预告｜群友们/)
+  assert.ok(JSON.parse(merge.files['team-evidence-v1.json']).usedRefs.some(r => r.sha256 === meta.sha256))
+})
+
+test('synthetic revisions reject unsupported, wrong-role and wrong-template directives without staging', async t => {
+  for (const [nodeId, port, value] of [['shots','timeline','调整社群'], ['social','draft','调整答疑'],
+    ['social','draft','调整统一措辞'], ['shots','timeline','调整分镜并改社群'], ['base','card','调整事实卡']]) {
+    const notice = nodeId === 'base'
+    const f = fake(t, { nodeId, template: notice ? 'notice:1' : 'campaign:1', ports: [port],
+      inputs: [...(notice ? [source(base)] : shared), { refId: 'revision', kind: 'INSTRUCTION', value }] })
+    assert.equal((await f.run()).status, 'PARTIAL')
+    assert.deepEqual(f.files, {})
+    assert.ok(!f.calls.includes('/team/admission'))
+    assert.ok(!f.calls.includes('/team/consume'))
+  }
+})
+
 test('real session binding selects the new lane only for explicit loopback; missing registration cuts authority', async t => {
   const { bindMeasuredSkillSession } = await import('../agent-client.mjs')
-  const f = fake(t)
+  const f = fake(t, { hook: ({ route, step, reply }) => {
+    if (route === '/commands' && !step.headers['Team-Protocol']) return reply({ items: [] })
+  } })
   const lane = f.lane()
   const saved = process.env.CYF_TEAM_NODE_SYNTHETIC_ORIGIN
   process.env.CYF_TEAM_NODE_SYNTHETIC_ORIGIN = origin
@@ -449,6 +556,7 @@ test('real session binding selects the new lane only for explicit loopback; miss
   bindMeasuredSkillSession(state, { scope: lane.scope, fence: lane.registry.fence })
   statusOf(await state.conversationNativeLane.poll(), undefined)
   assert.ok(f.files['card.json'])
+  assert.deepEqual(f.trace.slice(0, 2).map(s => s.headers['Team-Protocol']), [null, 'team-node-1'])
   bindMeasuredSkillSession(state, null)
   await assert.rejects(state.conversationNativeLane.poll(), { code: 'SKILL_TEAM_INACTIVE' })
   const remote = new SkillConversationLane({ apiOrigin: 'https://api.invalid', teamSyntheticOrigin: 'https://api.invalid',

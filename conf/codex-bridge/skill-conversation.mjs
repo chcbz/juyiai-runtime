@@ -168,6 +168,18 @@ export class SkillExecutionSlots {
 }
 export const hostSkillSlots = new SkillExecutionSlots()
 
+// Preserve recovery-before-discovery order within each inbox. Rotate the
+// first admitted class across wakes, including when there is only one slot.
+function* interleave(commands, teams, teamFirst) {
+  const ordinary = [], team = []
+  for (const command of commands.values()) (teams.has(command.executionId) ? team : ordinary).push(command)
+  const [first, second] = teamFirst ? [team, ordinary] : [ordinary, team]
+  for (let i = 0; i < Math.max(first.length, second.length); i++) {
+    if (first[i]) yield first[i]
+    if (second[i]) yield second[i]
+  }
+}
+
 export class SkillConversationLane extends SkillUsageDelivery {
   constructor({ registry, runners, teamSyntheticOrigin, teamPromotion = false, installationId, runNative = null, onCommitted = async () => {}, onFailed = async () => {}, ...delivery }) {
     super(delivery)
@@ -175,6 +187,9 @@ export class SkillConversationLane extends SkillUsageDelivery {
     // A host opt-in for one exact, numeric loopback origin. No profile, user
     // command or remote API response can opt a production lane into team work.
     if (teamSyntheticOrigin === this.origin && ['127.0.0.1', '[::1]'].includes(new URL(this.origin).hostname) && skillId(installationId)) {
+      // The isolated canary has only a fence, never the ordinary host's
+      // execution adapter and installed-skill registry. No wire flag opts in.
+      this.teamOnly = typeof runNative !== 'function' || typeof registry.requireExact !== 'function'
       this.teamInstallation = installationId
       this.teamPromotion = teamPromotion === true
     }
@@ -228,6 +243,7 @@ export class SkillConversationLane extends SkillUsageDelivery {
 
   nextRecoveryAt() {
     let at = this.teamNode?.nextAt ?? Infinity
+    if (this.teamOnly) return at
     for (const command of this.pendingCommands()) {
       const retry = this.unknownRetries.get(command.executionId)
       // Backend scheduled notification is primary; allow an extra five seconds
@@ -250,61 +266,79 @@ export class SkillConversationLane extends SkillUsageDelivery {
       // Register synchronously before awaiting usage delivery to avoid lost wakes.
       if (discover && live && !live.slots.canDiscover() && live.current()) {
         live.slots.wait(live, () => live.current() && live.slots.canDiscover(), () => !this.jobs.size, true)
-        const usageErrors = await this.deliverPendingUsage()
+        const usageErrors = this.teamOnly ? [] : await this.deliverPendingUsage()
         return { status: 'DEFERRED', processed: 0, deferred: 1, executionErrors: [],
           ...(usageErrors.length ? { usageErrors } : {}) }
       }
-      const requestedAtMs = Date.now(), started = performance.now()
       if (this.teamInstallation && !this.teamNode) {
         const { TeamNode } = await import('./team-node.mjs')
         this.teamNode = new TeamNode(this)
       }
       const teamCall = this.teamNode?.begin(live)
-      const page = discover ? await this.request(`${BASE}/commands`, 'GET', undefined, [200], teamCall) : { items: [] }
+      const mixed = !!teamCall && !this.teamOnly
+      const read = async team => {
+        const requestedAtMs = Date.now(), started = performance.now()
+        const page = await this.request(`${BASE}/commands`, 'GET', undefined, [200], team ? teamCall : undefined)
+        if (!object(page) || !Array.isArray(page.items) || page.items.length > 16) fail('SKILL_INBOX_INVALID')
+        return { team, items: page.items, requestedAtMs, returnedAtMs: Date.now(), requestMs: performance.now() - started }
+      }
+      const pages = !discover ? [] : mixed ? await this.teamNode.mixedPages(teamCall, read) : [await read(!!teamCall)]
       this.teamNode?.check(teamCall)
-      const returnedAtMs = Date.now(), requestMs = performance.now() - started
-      if (!object(page) || !Array.isArray(page.items) || page.items.length > 16) fail('SKILL_INBOX_INVALID')
-      const commands = new Map(this.pendingCommands().map(command => [command.executionId, command]))
+      const commands = new Map(this.teamOnly ? [] : this.pendingCommands().map(command => [command.executionId, command]))
       const inboxErrors = []
       const teams = new Set()
       for (const saved of this.teamNode?.pending(teamCall) ?? []) {
         if (commands.has(saved.executionId)) fail('SKILL_STORE_IDENTITY_CONFLICT')
         teams.add(saved.executionId); commands.set(saved.executionId, saved)
       }
-      for (const raw of page.items) {
-        let command
-        try {
-          if (typeof raw?.schema === 'string' && raw.schema.startsWith('team-')) {
-            if (!this.teamNode) fail('SKILL_COMMAND_INVALID')
-            command = this.teamNode.validate(raw)
-            if (commands.has(command.executionId) && !teams.has(command.executionId)) fail('SKILL_STORE_IDENTITY_CONFLICT')
-            teams.add(command.executionId)
-          } else command = skillCommandFromWire(raw)
-        } catch (error) {
-          // A queued pre-cutover command must neither execute nor starve v6
-          // work. Only attribute errors with an unambiguous execution identity.
-          if (error?.code !== 'SKILL_COMMAND_INVALID' || !skillId(raw?.executionId)) throw error
-          if (commands.has(raw.executionId)) fail('SKILL_STORE_IDENTITY_CONFLICT')
-          inboxErrors.push({ executionId: raw.executionId, code: error.code })
+      const pageErrors = []
+      for (const page of pages) {
+        if (page.error) {
+          if (/^SKILL_(SESSION|STORE|SCOPE|LANE_CONFIG|API_ORIGIN)_/.test(page.error.code)) throw page.error
+          pageErrors.push(page.error)
           continue
         }
-        const previous = commands.get(command.executionId)
-        if (previous && skillDigest(previous) !== skillDigest(command)) fail('SKILL_STORE_IDENTITY_CONFLICT')
-        commands.set(command.executionId, command)
-        if (/^pwe_[0-9a-f]{60}$/.test(command.executionId)) {
-          try { console.info(JSON.stringify({ event: 'native-work-discovered', executionId: command.executionId, requestedAtMs, returnedAtMs, requestMs })) } catch {}
+        const { team, requestedAtMs, returnedAtMs, requestMs } = page
+        for (const raw of page.items) {
+          let command
+          try {
+            // The request, not a response field, selects the permitted decoder.
+            command = team ? this.teamNode.validate(raw) : skillCommandFromWire(raw)
+          } catch (error) {
+            if (error?.code !== 'SKILL_COMMAND_INVALID') throw error
+            if (!skillId(raw?.executionId)) {
+              if (!mixed) throw error
+              pageErrors.push(error)
+              continue
+            }
+            if (commands.has(raw.executionId)) fail('SKILL_STORE_IDENTITY_CONFLICT')
+            inboxErrors.push({ executionId: raw.executionId, code: error.code })
+            continue
+          }
+          const previous = commands.get(command.executionId)
+          if (previous && (team !== teams.has(command.executionId) || skillDigest(previous) !== skillDigest(command))) fail('SKILL_STORE_IDENTITY_CONFLICT')
+          if (team) teams.add(command.executionId)
+          commands.set(command.executionId, command)
+          if (/^pwe_[0-9a-f]{60}$/.test(command.executionId)) {
+            try { console.info(JSON.stringify({ event: 'native-work-discovered', executionId: command.executionId, requestedAtMs, returnedAtMs, requestMs })) } catch {}
+          }
         }
       }
       // Scheduling only: never an execution admission or a terminal failure.
-      if (discover) for (const id of this.unknownRetries.keys()) if (!commands.has(id) && !this.jobs.has(id)) this.unknownRetries.delete(id)
+      if (!pageErrors.length && pages.some(page => !page.team)) {
+        for (const id of this.unknownRetries.keys()) if (!commands.has(id) && !this.jobs.has(id)) this.unknownRetries.delete(id)
+      }
       let deferred = 0
       let processed = 0
-      const executionErrors = [...(this.pendingCommandErrors || []).map(({ executionId, error }) => ({ executionId, code: error.code })), ...inboxErrors], proof = JSON.stringify(this.headers())
+      const pendingErrors = this.teamOnly ? [] : this.pendingCommandErrors || []
+      const executionErrors = [...pendingErrors.map(({ executionId, error }) => ({ executionId, code: error.code })), ...inboxErrors]
+      const proof = JSON.stringify(this.headers())
       // A recovery-only pass has no inbox page and cannot supersede its waiter.
       if (live && discover) live.slots.waiters.delete(live.wake)
       const blocked = new Map()
       const canStart = (scope, program) => !this.busyScopes.has(scope) && live.slots.available(program)
-      for (const command of commands.values()) {
+      const ordered = mixed ? interleave(commands, teams, this.teamNode.teamFirst) : commands.values()
+      for (const command of ordered) {
         // A command-local UNKNOWN must not starve unrelated work. A changed
         // subject/session or unsafe shared checkpoint tree ends the whole poll.
         if (proof !== JSON.stringify(this.headers())) fail('SKILL_SESSION_CHANGED')
@@ -324,6 +358,8 @@ export class SkillConversationLane extends SkillUsageDelivery {
           }, () => !this.jobs.size)
           deferred++; continue
         }
+        if (mixed && !admitted) this.teamNode.teamFirst = !team
+        admitted = true
         const execute = async () => {
           try {
             if (team) await this.teamNode.execute(command, teamCall)
@@ -351,7 +387,6 @@ export class SkillConversationLane extends SkillUsageDelivery {
         }
         if (live) {
           const token = live.slots.acquire(program)
-          admitted = true
           this.busyScopes.add(scopeKey)
           const job = execute().then(issue => { if (issue) live.onIssue(issue) }, live.onError).finally(() => {
             this.jobs.delete(command.executionId); this.busyScopes.delete(scopeKey); live.slots.release(token)
@@ -364,14 +399,16 @@ export class SkillConversationLane extends SkillUsageDelivery {
       }
       // Command-local failures remain explicit without misreporting the entire lane as unavailable.
       // Shared/session/store and unknown exceptions still escape above with their original cause.
-      this.discoveryHasMore = discover && page.items.length === 16 && processed > 0
-      const status = executionErrors.length ? 'PARTIAL' : processed ? 'PROGRESSED' : deferred ? 'DEFERRED' : 'IDLE'
-      const usageErrors = await this.deliverPendingUsage()
+      this.discoveryHasMore = pages.some(page => page.items?.length === 16) && processed > 0
+      for (const error of pageErrors) live?.onError?.(error)
+      const status = executionErrors.length || pageErrors.length ? 'PARTIAL' : processed ? 'PROGRESSED' : deferred ? 'DEFERRED' : 'IDLE'
+      const usageErrors = this.teamOnly ? [] : await this.deliverPendingUsage()
       return { status, processed, deferred, executionErrors, ...(usageErrors.length ? { usageErrors } : {}) }
     } finally {
       this.active = false
       // A notified inbox can be empty after cancellation. Pass on spare capacity.
       if (live && discover && !admitted) live.slots.wakeOne()
+      this.teamNode?.flushWake()
     }
   }
   async process(command) {
