@@ -45,7 +45,7 @@ function privateRoot(t) {
 // Offline counterpart of RuntimeV1Client.nativeFetch: only the transport wraps
 // plain DTOs. Record the actual request sequence with normalized correlation IDs.
 function fake(t, { nodeId = 'base', template = 'notice:1', inputs = [source(base)], ports = ['card'], actor = 'u1',
-  id = nodeId, root = privateRoot(t), retained = [], decisions = [], generation = '1', hook, enabled = true } = {}) {
+  id = nodeId, root = privateRoot(t), retained = [], decisions = [], generation = '1', hook, enabled = true, teamPromotion = true } = {}) {
   const cmd = { ...command, commandId: 'cmd_' + id, messageId: 'msg_' + id, executionId: 'exec_' + id, runId: 'run_' + id, actorAgentId: actor }
   const inputManifest = inputs.map(material)
   const lease = { executionId: cmd.executionId, version: '9007199254740993', token, expiresAt }
@@ -63,7 +63,7 @@ function fake(t, { nodeId = 'base', template = 'notice:1', inputs = [source(base
   const proof = { Authorization: `AgentRuntime rts1_${'0'.repeat(64)}`, 'X-Agent-Id': actor, 'X-Agent-Installation-Id': 'install_' + actor,
     'X-Agent-Runtime-Id': 'runtime', 'X-Agent-Host-Id': 'host', 'X-Agent-Session-Generation': '1' }
   const calls = [], trace = [], files = {}, faults = []
-  const state = { root, context, proof, cmd, lease, inputs, snapshot, admission, files, trace, calls, staged, items: [cmd],
+  const state = { root, context, proof, cmd, lease, inputs, snapshot, admission, files, trace, calls, templates: [], staged, items: [cmd],
     receipt: { disposition: 'RECONCILING' }, faults, paid: 0 }
   const fetchFn = async (url, options) => {
     const { method, body, signal } = options
@@ -73,6 +73,8 @@ function fake(t, { nodeId = 'base', template = 'notice:1', inputs = [source(base
     const rid = `request_${id}_${trace.length + 1}`
     const step = { method, path, headers: { 'Team-Protocol': headers.get('Team-Protocol'), 'X-Request-Id': rid, Accept: headers.get('Accept') } }
     calls.push(route); trace.push(step)
+    // Capture raw values separately from the frozen body replay vectors.
+    state.templates.push(Object.entries(options.headers).filter(([key]) => key.toLowerCase() === 'team-templates').map(([, value]) => value))
     if (headers.get('Authorization') !== proof.Authorization || url.origin !== origin || url.search || options.redirect !== 'error') faults.push('scope')
     if (enabled && (requestId === 'legacy' || step.headers['Team-Protocol'] !== 'team-node-1')) faults.push('negotiation')
     if (headers.has('Idempotency-Key')) step.headers['Idempotency-Key'] = rid
@@ -125,7 +127,7 @@ function fake(t, { nodeId = 'base', template = 'notice:1', inputs = [source(base
     }
     faults.push(route); throw Error('unexpected')
   }
-  state.lane = () => new SkillConversationLane({ rootDir: root, apiOrigin: origin, teamSyntheticOrigin: enabled ? origin : null, teamPromotion: true,
+  state.lane = () => new SkillConversationLane({ rootDir: root, apiOrigin: origin, teamSyntheticOrigin: enabled ? origin : null, teamPromotion,
     installationId: 'install_' + actor, registry: { fence: { installationId: 'install_' + actor, hostId: 'host',
       runtimeInstanceId: 'runtime', sessionGeneration: '1' } }, scope, agentId: actor, runtimeInstanceId: 'runtime',
     getRuntimeHeaders: () => proof, fetchFn, runNative: () => { state.paid++; throw Error('not allowed') } })
@@ -137,11 +139,23 @@ function fake(t, { nodeId = 'base', template = 'notice:1', inputs = [source(base
   return state
 }
 
+test('only team discovery advertises templates from a strict local promotion flag', async t => {
+  for (const [teamPromotion, expected] of [[false, 'notice:1'], ['true', 'notice:1'], [true, 'notice:1 campaign:1 campaign-trio:1']]) {
+    const f = fake(t, { teamPromotion })
+    f.proof['team-templates'] = 'untrusted:1'
+    f.items = []
+    assert.equal((await f.run()).status, 'IDLE')
+    assert.deepEqual(f.calls, ['/commands'])
+    assert.deepEqual(f.templates, [[expected]])
+  }
+})
+
 test('offline gateway is selected by real native polling; read-only mount, exact evidence and native staging', async t => {
   const f = fake(t)
   const result = await f.run()
   assert.equal(result.status, 'PROGRESSED', JSON.stringify([result, f.calls]))
   assert.equal(f.calls.at(-1).startsWith('/result-commits/'), true)
+  assert.deepEqual(f.templates.slice(1), f.calls.slice(1).map(() => []))
   const evidence = JSON.parse(f.files['team-evidence-v1.json'])
   assert.deepEqual(evidence.usedRefs, f.context.inputManifest)
   assert.equal(evidence.outputs[0].sha256, skillHash(f.files['card.json']))
@@ -276,6 +290,7 @@ test('no opt-in, no registered binding, wrong installation or wrong actor cannot
   const old = fake(t, { enabled: false })
   statusOf(await old.run(), 'SKILL_COMMAND_INVALID')
   assert.equal(old.trace[0].headers['Team-Protocol'], null)
+  assert.deepEqual(old.templates, [[]])
   assert.deepEqual(old.calls, ['/commands'])
   const f = fake(t), lane = f.lane()
   lane.registry.fence = null
@@ -557,6 +572,8 @@ test('real session binding selects the new lane only for explicit loopback; miss
   statusOf(await state.conversationNativeLane.poll(), undefined)
   assert.ok(f.files['card.json'])
   assert.deepEqual(f.trace.slice(0, 2).map(s => s.headers['Team-Protocol']), [null, 'team-node-1'])
+  assert.deepEqual(f.templates[0], [])
+  assert.deepEqual(f.templates[1], [state.conversationNativeLane.teamPromotion ? 'notice:1 campaign:1 campaign-trio:1' : 'notice:1'])
   bindMeasuredSkillSession(state, null)
   await assert.rejects(state.conversationNativeLane.poll(), { code: 'SKILL_TEAM_INACTIVE' })
   const remote = new SkillConversationLane({ apiOrigin: 'https://api.invalid', teamSyntheticOrigin: 'https://api.invalid',
