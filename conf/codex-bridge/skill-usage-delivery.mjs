@@ -35,7 +35,12 @@ export class SkillUsageDelivery {
     const endpoint = new URL(path, `${this.origin}/`)
     if (endpoint.origin !== this.origin || endpoint.pathname !== path || endpoint.search || endpoint.hash) fail('SKILL_API_PATH_INVALID')
     const proof = this.headers(), headers = { ...proof, Accept: 'application/json' }
-    if (call?.teamNode) headers['Team-Protocol'] = 'team-node-1'
+    if (call?.teamNode) {
+      headers['Team-Protocol'] = 'team-node-1'
+      if (this.teamNode && method === 'GET' && path === `${BASE}/commands`) {
+        headers['Team-Templates'] = this.teamPromotion === true ? 'notice:1 campaign:1 campaign-trio:1' : 'notice:1'
+      }
+    }
     if (call?.selectedInstallation) headers['X-Cyf-Selected-Installation']=call.selectedInstallation
     if(call){headers['X-Request-Id']=call.requestId;if(method==='POST' && call.callId)headers['Idempotency-Key']=call.callId}
     if (body !== undefined && !(body instanceof FormData)) headers['Content-Type'] = 'application/json'
