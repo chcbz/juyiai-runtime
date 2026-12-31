@@ -582,7 +582,13 @@ test('real session binding selects the new lane only for explicit loopback; miss
   assert.equal(remote.teamInstallation, undefined)
 })
 
-test('sandbox startup failure is closed before claim or material read, with no host fallback', async t => {
+test('sandbox readiness expires, withdraws without taking stale work and recovers on a fresh session', async t => {
+  const f = fake(t), lane = f.lane()
+  f.items = []
+  let now = 0
+  lane.now = () => now
+  assert.equal((await lane.poll()).status, 'IDLE')
+  assert.equal(f.templates[0].length, 1)
   const cp = await import('node:child_process')
   const { syncBuiltinESMExports } = await import('node:module')
   const original = cp.spawn, called = []
@@ -592,9 +598,34 @@ test('sandbox startup failure is closed before claim or material read, with no h
   })
   syncBuiltinESMExports()
   try {
-    const f = fake(t)
-    statusOf(await f.run(), 'SKILL_TEAM_ISOLATION_UNAVAILABLE')
+    now = 119999
+    await lane.poll()
+    assert.deepEqual(f.templates[1], f.templates[0])
+    assert.deepEqual(called, [])
+    now++
+    f.items = [f.cmd] // Even an obsolete response must not create a journal claim.
+    await assert.rejects(lane.poll(), { code: 'SKILL_TEAM_ISOLATION_UNAVAILABLE' })
+    await assert.rejects(lane.poll(), { code: 'SKILL_TEAM_ISOLATION_UNAVAILABLE' })
+    assert.deepEqual(f.templates.slice(2), [[], []])
     assert.deepEqual(called, [['/usr/bin/bwrap', true]])
-    assert.deepEqual(f.calls, ['/commands'])
+    assert.deepEqual(f.calls, Array(4).fill('/commands'))
+    assert.equal((await lane.poll({ discover: false })).status, 'IDLE')
+    assert.ok(!readdirSync(f.root, { recursive: true }).some(n => n.includes('/inputs-')))
   } finally { mock.mock.restore(); syncBuiltinESMExports() }
+  lane.teamNode.stop()
+  assert.equal((await lane.poll()).status, 'PROGRESSED')
+  assert.deepEqual(f.templates[4], f.templates[0])
+  assert.equal(f.calls.filter(x => x === '/lease').length, 1)
+})
+
+test('failed cold probe withdraws only team supply; ordinary discovery still completes', async t => {
+  const f = fake(t, { hook: ({ reply }) => reply({ items: [] }) }), lane = f.lane()
+  lane.teamOnly = false
+  await lane.poll({ discover: false })
+  t.mock.method(lane.teamNode, 'canDeclare', async () => false)
+  const result = await lane.poll()
+  assert.equal(result.status, 'PARTIAL')
+  assert.deepEqual(f.trace.map(s => s.headers['Team-Protocol']), [null, 'team-node-1'])
+  assert.deepEqual(f.templates, [[], []])
+  assert.deepEqual(f.calls, ['/commands', '/commands'])
 })

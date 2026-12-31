@@ -37,7 +37,7 @@ export class SkillUsageDelivery {
     const proof = this.headers(), headers = { ...proof, Accept: 'application/json' }
     if (call?.teamNode) {
       headers['Team-Protocol'] = 'team-node-1'
-      if (this.teamNode && method === 'GET' && path === `${BASE}/commands`) {
+      if (call.teamReady && this.teamNode && method === 'GET' && path === `${BASE}/commands`) {
         headers['Team-Templates'] = this.teamPromotion === true ? 'notice:1 campaign:1 campaign-trio:1' : 'notice:1'
       }
     }

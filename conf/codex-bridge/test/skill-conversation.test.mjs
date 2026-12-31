@@ -1203,6 +1203,7 @@ async function dualInbox(t, { isolated = false } = {}) {
   await lane.poll({ discover: false })
   assert.deepEqual(requests, [])
   lane.process = async c => { started.push(c.executionId) }
+  lane.teamNode.canDeclare = async () => true
   lane.teamNode.execute = async c => { started.push(c.executionId) }
   return { lane, live, pages, requests, started, errors, ordinary, team }
 }

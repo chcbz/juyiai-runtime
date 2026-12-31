@@ -286,9 +286,14 @@ export class SkillConversationLane extends SkillUsageDelivery {
         // Only an actual negotiated GET advances this deadline. Ordinary
         // hints, saturated slots and recovery passes cannot postpone it.
         if (team && live) this.teamDiscoveryAt = this.now() + 120000
+        const call = team ? { ...teamCall, signal: signal ?? teamCall.signal } : undefined
+        if (team) {
+          call.teamReady = await this.teamNode.canDeclare(call)
+          this.teamNode.check(call)
+        }
         const requestedAtMs = Date.now(), started = performance.now()
-        const call = team ? (signal ? { ...teamCall, signal } : teamCall) : undefined
         const page = await this.request(`${BASE}/commands`, 'GET', undefined, [200], call)
+        if (team && !call.teamReady) fail('SKILL_TEAM_ISOLATION_UNAVAILABLE')
         if (!object(page) || !Array.isArray(page.items) || page.items.length > 16) fail('SKILL_INBOX_INVALID')
         return { team, items: page.items, requestedAtMs, returnedAtMs: Date.now(), requestMs: performance.now() - started }
       }

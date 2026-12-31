@@ -93,7 +93,9 @@ await Promise.all(sessions.map(async ({ session, receipt }, i) => {
   try {
     const result = await lane.poll()
     if (announceOnly) assert.equal(result.status, 'IDLE')
-  } catch { if (!rejected && !queried) violation = true } finally { lane.stop() }
+    else if (rejected || queried) assert.equal(result.status, 'PARTIAL')
+    else assert.ok(['IDLE', 'PROGRESSED'].includes(result.status), 'unexpected team poll failure')
+  } finally { lane.stop() }
   if (announceOnly) assert.equal(announcements, 1)
   if (dropConsumeAck) assert.ok(dropped && queried)
   assert.ok(!violation && failed === rejected, 'isolated transport or fence check failed')

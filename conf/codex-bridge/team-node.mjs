@@ -124,12 +124,36 @@ export class TeamNode {
       tenantId, clientId, ownerJiacn, agentId, installationId: lane.teamInstallation, apiOrigin: lane.origin })
   }
   stop() {
+    this.readiness = null
     this.lane.teamDiscoveryAt = 0
     this.session.abort()
     this.session = new AbortController()
     for (const entry of this.reads.values()) entry.notify?.()
     this.reads.clear()
     this.lateWake = null
+  }
+  // Probe only the real sandbox startup handshake. No command, material,
+  // claim, lease or START is involved. Hints reuse one renewal window.
+  async canDeclare(call) {
+    this.check(call)
+    const now = this.lane.now()
+    if (this.readiness?.fence === this.lane.registry.fence && now < this.readiness.until) return this.readiness.ready
+    const signal = AbortSignal.any([call.signal, AbortSignal.timeout(5000)])
+    const dir = this.journal.inputs()
+    let adapter, ready = false
+    try {
+      adapter = worker(dir, signal)
+      await adapter.ready()
+      ready = !signal.aborted
+    } catch {
+      // The authenticated GET without templates withdraws earlier supply.
+    } finally {
+      await adapter?.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+    this.check(call)
+    this.readiness = { fence: this.lane.registry.fence, ready, until: now + 120000 }
+    return ready
   }
   flushWake() {
     if (this.lane.active || !this.lateWake) return
@@ -278,6 +302,11 @@ export class TeamNode {
       }
       await this.attempt(command, call)
     } catch (error) {
+      if (error?.code === isolation && !call.signal.aborted) {
+        this.readiness = null
+        this.lane.teamDiscoveryAt = 0
+        call.live?.wake()
+      }
       // Never emit upstream message text, a path, token, material or worker stderr.
       const code = [inactive, uncertain, isolation, 'SKILL_TEAM_WIRE_INVALID', 'SKILL_TEAM_CONFLICT', 'SKILL_TEAM_RESULT_INVALID'].includes(error?.code)
         ? error.code : 'SKILL_TEAM_UNCONFIRMED'
