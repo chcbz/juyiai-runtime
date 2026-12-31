@@ -134,10 +134,13 @@ export class TeamNode {
   }
   // Probe only the real sandbox startup handshake. No command, material,
   // claim, lease or START is involved. Hints reuse one renewal window.
-  async canDeclare(call) {
+  cachedReadiness() {
+    const cached = this.readiness
+    if (cached && cached.fence === this.lane.registry.fence && this.lane.now() < cached.until) return cached.ready
+  }
+  async probeIsolation(call) {
     this.check(call)
     const now = this.lane.now()
-    if (this.readiness?.fence === this.lane.registry.fence && now < this.readiness.until) return this.readiness.ready
     const signal = AbortSignal.any([call.signal, AbortSignal.timeout(5000)])
     const dir = this.journal.inputs()
     let adapter, ready = false

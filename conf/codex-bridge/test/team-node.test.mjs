@@ -622,7 +622,7 @@ test('failed cold probe withdraws only team supply; ordinary discovery still com
   const f = fake(t, { hook: ({ reply }) => reply({ items: [] }) }), lane = f.lane()
   lane.teamOnly = false
   await lane.poll({ discover: false })
-  t.mock.method(lane.teamNode, 'canDeclare', async () => false)
+  t.mock.method(lane.teamNode, 'probeIsolation', async () => false)
   const result = await lane.poll()
   assert.equal(result.status, 'PARTIAL')
   assert.deepEqual(f.trace.map(s => s.headers['Team-Protocol']), [null, 'team-node-1'])

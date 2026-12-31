@@ -288,7 +288,8 @@ export class SkillConversationLane extends SkillUsageDelivery {
         if (team && live) this.teamDiscoveryAt = this.now() + 120000
         const call = team ? { ...teamCall, signal: signal ?? teamCall.signal } : undefined
         if (team) {
-          call.teamReady = await this.teamNode.canDeclare(call)
+          // Keep hot GETs in the same scheduling turn as ordinary discovery.
+          call.teamReady = this.teamNode.cachedReadiness() ?? await this.teamNode.probeIsolation(call)
           this.teamNode.check(call)
         }
         const requestedAtMs = Date.now(), started = performance.now()
