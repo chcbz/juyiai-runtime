@@ -1,10 +1,25 @@
 #!/usr/bin/env node
 // Disposable real HostingControl/RuntimeHost + API enrollment/session integration.
 // Executor registration/channel is synthetic; no provider or production filesystem access.
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { hostingFixture } from './hosting-fixture.mjs';
 import { cleanStoppedPrivateData } from '../lib/private-data-cleanup.mjs';
 import { createExecutionAdapterFactory } from '../lib/execution-adapter.mjs';
 import { startHostingServer } from '../lib/hosting-server.mjs';
+// Create the original owner's files as the Runtime user. The Java test process may
+// have a different uid. Never seed a replacement session on readmission.
+async function seedOriginalHome(host, installationId) {
+  const { agent } = [...host.agents.values()].find(({ agent }) => agent.manifest.installationId === installationId);
+  const home = agent.profile.codexHome;
+  const skill = join(home, 'skills', 'public-retained');
+  await mkdir(skill, { recursive: true, mode: 0o700 });
+  await writeFile(join(skill, 'SKILL.md'), '---\nname: public-retained\ndescription: Public retained integration skill.\n---\nPublic instructions.\n',
+    { flag: 'wx', mode: 0o600 });
+  await mkdir(join(home, 'sessions'), { recursive: true, mode: 0o700 });
+  await writeFile(join(home, 'sessions', 'private-fixture.jsonl'), '{"private":"old-owner-only"}\n', { flag: 'wx', mode: 0o600 });
+}
+
 const cleanups = [];
 if (!process.env.NODE_TEST_CONTEXT) {
   const apiOrigin = process.argv[2];
@@ -28,9 +43,14 @@ if (!process.env.NODE_TEST_CONTEXT) {
   // Preserve the real observer and expose only method/timing/error codes, never
   // request bodies or provider credentials, when a Java transport probe fails.
   const control = fixture.control(); const handle = control.handle.bind(control);
+  let originalHome;
   control.handle = async request => {
     const started = performance.now();
     try { const result = await handle(request);
+      if (result.outcome === 'SERVICE_READY') {
+        originalHome ??= seedOriginalHome(fixture.host(), result.installationId);
+        await originalHome;
+      }
       console.error(JSON.stringify({ method: request.method, elapsedMs: performance.now() - started, outcome: result.outcome || 'OK' }));
       return result;
     } catch (error) {
