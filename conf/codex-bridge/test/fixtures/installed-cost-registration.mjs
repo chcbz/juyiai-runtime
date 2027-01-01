@@ -40,9 +40,16 @@ export async function registerInstalledCosts({ scope, fence, root }, registry, s
   const activation = channel.executors[0].activate()
   await Promise.race([channel.opened(), activation])
   activation.catch(() => {}) // EOF may abort an incomplete exchange; caller asserts the wire sequence.
-  return async bytes => {
-    channel.sockets[0].emit('message', bytes)
-    await channel.tick()
-    if (state.registration.registered) await activation
+  return {
+    async acknowledge(bytes) {
+      channel.sockets[0].emit('message', bytes)
+      await channel.tick()
+      if (state.registration.registered) await activation
+    },
+    // Policy changes must refresh the existing session, not restart report sequences.
+    async refresh() {
+      if (!state.transport.refreshCapabilities()) throw new Error('BRIDGE_REFRESH_UNAVAILABLE')
+      await channel.tick()
+    }
   }
 }

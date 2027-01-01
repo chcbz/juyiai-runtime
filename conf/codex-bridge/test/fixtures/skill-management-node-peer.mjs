@@ -20,7 +20,7 @@ const bytes = value => {
   return raw
 }
 const digest = value => createHash('sha256').update(value).digest('hex')
-let settings, manager, registry, registrationReply, closeRegistration
+let settings, manager, registry, registration, closeRegistration
 const packages = new Map()
 const emitEnvelope = envelope => {
   const raw = JSON.stringify(toAgentWire(envelope))
@@ -114,14 +114,17 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
         case 'registerCosts': {
           if (closeRegistration || settings.testExecutableReadiness) fail('BRIDGE_REGISTRATION_INVALID')
           const { registerInstalledCosts } = await import('./installed-cost-registration.mjs')
-          registrationReply = await registerInstalledCosts(settings, registry,
+          registration = await registerInstalledCosts(settings, registry,
             wire => output({ kind: 'registration', wireBase64: Buffer.from(wire).toString('base64') }),
             cleanup => { closeRegistration = cleanup })
           break
         }
         case 'registrationAck':
-          if (!registrationReply) fail('BRIDGE_REGISTRATION_REQUIRED')
-          await registrationReply(bytes(input.wireBase64)); break
+          if (!registration) fail('BRIDGE_REGISTRATION_REQUIRED')
+          await registration.acknowledge(bytes(input.wireBase64)); break
+        case 'refreshCosts':
+          if (!registration) fail('BRIDGE_REGISTRATION_REQUIRED')
+          await registration.refresh(); break
         case 'catalog': await publishCatalog(); break
         case 'restart': boot(input.fence); await publishCatalog(); break
         case 'replay': {
