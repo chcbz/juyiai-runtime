@@ -302,10 +302,13 @@ export class SkillConversationLane extends SkillUsageDelivery {
       this.teamNode?.check(teamCall)
       const commands = new Map(this.teamOnly ? [] : this.pendingCommands().map(command => [command.executionId, command]))
       const inboxErrors = []
-      const teams = new Set()
+      // Each authenticated lane owns its busy scopes. New team attempts
+      // share one; journal recovery can only query a prior receipt.
+      const teamScopes = new Map()
       for (const saved of this.teamNode?.pending(teamCall) ?? []) {
         if (commands.has(saved.executionId)) fail('SKILL_STORE_IDENTITY_CONFLICT')
-        teams.add(saved.executionId); commands.set(saved.executionId, saved)
+        teamScopes.set(saved.executionId, `team-receipt:${saved.executionId}`)
+        commands.set(saved.executionId, saved)
       }
       const pageErrors = []
       for (const page of pages) {
@@ -332,8 +335,8 @@ export class SkillConversationLane extends SkillUsageDelivery {
             continue
           }
           const previous = commands.get(command.executionId)
-          if (previous && (team !== teams.has(command.executionId) || skillDigest(previous) !== skillDigest(command))) fail('SKILL_STORE_IDENTITY_CONFLICT')
-          if (team) teams.add(command.executionId)
+          if (previous && (team !== teamScopes.has(command.executionId) || skillDigest(previous) !== skillDigest(command))) fail('SKILL_STORE_IDENTITY_CONFLICT')
+          if (team && !previous) teamScopes.set(command.executionId, 'team')
           commands.set(command.executionId, command)
           if (/^pwe_[0-9a-f]{60}$/.test(command.executionId)) {
             try { console.info(JSON.stringify({ event: 'native-work-discovered', executionId: command.executionId, requestedAtMs, returnedAtMs, requestMs })) } catch {}
@@ -353,15 +356,15 @@ export class SkillConversationLane extends SkillUsageDelivery {
       if (live && discover && !teamPageOnly) live.slots.waiters.delete(live.wake)
       const blocked = new Map()
       const canStart = (scope, program) => !this.busyScopes.has(scope) && live.slots.available(program)
-      const ordered = mixed ? interleave(commands, teams, this.teamNode.teamFirst) : commands.values()
+      const ordered = mixed ? interleave(commands, teamScopes, this.teamNode.teamFirst) : commands.values()
       for (const command of ordered) {
         // A command-local UNKNOWN must not starve unrelated work. A changed
         // subject/session or unsafe shared checkpoint tree ends the whole poll.
         if (proof !== JSON.stringify(this.headers())) fail('SKILL_SESSION_CHANGED')
         const retry = this.unknownRetries.get(command.executionId)
         if (retry && this.now() < retry.nextAt) { deferred++; continue }
-        const team = teams.has(command.executionId)
-        const scopeKey = team ? `team:${command.executionId}` : JSON.stringify([command.scope.kind, command.scope.taskId ?? command.scope.conversationId])
+        const team = teamScopes.has(command.executionId)
+        const scopeKey = teamScopes.get(command.executionId) ?? JSON.stringify([command.scope.kind, command.scope.taskId ?? command.scope.conversationId])
         if (live && (!live.current() || this.jobs.has(command.executionId))) continue
         const program = command.toolPolicyRef === NATIVE_PROGRAM_POLICY
         if (live && !canStart(scopeKey, program)) {

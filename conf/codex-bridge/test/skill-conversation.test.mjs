@@ -1181,15 +1181,17 @@ test('async effect: release the only slot, recover on a fresh lane, never submit
   assert.deepEqual(errors, []); assert.equal(f.serverManifest()?.data.summary, 'SUCCEEDED')
 })
 
-async function dualInbox(t, { isolated = false } = {}) {
+async function dualInbox(t, { isolated = false, agentId = 'agent' } = {}) {
   const { options, c } = fixture(t)
   const origin = 'http://127.0.0.1:18122'
-  const fence = { installationId: 'installation', hostId: 'host', runtimeInstanceId: 'runtime', sessionGeneration: '1' }
+  const fence = { installationId: `installation_${agentId}`, hostId: 'host', runtimeInstanceId: 'runtime', sessionGeneration: '1' }
   const lane = new SkillConversationLane({ ...options, apiOrigin: origin, teamSyntheticOrigin: origin,
+    agentId, scope: { ...scope, agentId, ownerJiacn: `owner_${agentId}` },
+    getRuntimeHeaders: () => ({ ...headers(), 'X-Agent-Id': agentId, 'X-Agent-Installation-Id': fence.installationId }),
     installationId: fence.installationId, registry: { ...options.registry, fence }, runNative: isolated ? null : options.runNative })
   const requests = [], started = [], errors = []
   const ordinary = wireCommand(c)
-  const team = { schema: 'team-node-1', executionId: 'team_1', messageId: 'msg', commandId: 'cmd', runId: 'run', actorAgentId: 'agent' }
+  const team = { schema: 'team-node-1', executionId: 'team_1', messageId: 'msg', commandId: 'cmd', runId: 'run', actorAgentId: agentId }
   const pages = { ordinary: () => ({ items: [ordinary] }), team: () => ({ items: [team] }) }
   const live = { current: () => true, slots: new SkillExecutionSlots(1), settled() {}, wake() {},
     onError: e => errors.push(e), onIssue: e => errors.push(e) }
@@ -1207,6 +1209,74 @@ async function dualInbox(t, { isolated = false } = {}) {
   lane.teamNode.execute = async c => { started.push(c.executionId) }
   return { lane, live, pages, requests, started, errors, ordinary, team }
 }
+
+test('one live team attempt per Agent; other Agents and v6 can start while a second order waits', async t => {
+  const { lane, live, pages, team, started, errors, ordinary } = await dualInbox(t)
+  const other = await dualInbox(t, { agentId: 'other' })
+  const slots = live.slots = other.live.slots = new SkillExecutionSlots(4, 4, 1)
+  const second = { ...team, executionId: 'team_2', runId: 'run_2', commandId: 'cmd_2', messageId: 'msg_2' }
+  pages.team = () => ({ items: [team, second] })
+  other.pages.ordinary = () => ({ items: [] })
+  const first = Promise.withResolvers(), parallel = Promise.withResolvers()
+  let wakes = 0
+  live.wake = () => { wakes++ }
+  lane.teamNode.execute = async c => {
+    started.push(c.executionId)
+    if (c.executionId === team.executionId) await first.promise
+  }
+  other.lane.teamNode.execute = async c => { other.started.push(c.actorAgentId); await parallel.promise }
+  assert.deepEqual(await lane.poll({ live }), { status: 'PROGRESSED', processed: 2, deferred: 1, executionErrors: [] })
+  assert.deepEqual(started, [ordinary.executionId, team.executionId])
+  pages.ordinary = () => ({ items: [] })
+  assert.equal((await lane.poll({ live })).status, 'DEFERRED')
+  assert.equal((await other.lane.poll({ live: other.live })).processed, 1)
+  assert.deepEqual(other.started, ['other'])
+  assert.equal(slots.active.size, 2)
+  parallel.resolve(); await Promise.all(other.lane.jobs.values())
+  assert.equal(wakes, 0)
+  assert.equal(slots.waiters.size, 1)
+  first.resolve(); await Promise.all(lane.jobs.values())
+  assert.equal(wakes, 1)
+  assert.deepEqual(started, [ordinary.executionId, team.executionId])
+  pages.team = () => ({ items: [second] })
+  assert.equal((await lane.poll({ live })).processed, 1)
+  await Promise.all(lane.jobs.values())
+  assert.deepEqual(started, [ordinary.executionId, team.executionId, second.executionId])
+  assert.deepEqual([...errors, ...other.errors], [])
+  assert.equal(slots.active.size + slots.waiters.size + lane.busyScopes.size + lane.jobs.size, 0)
+})
+
+test('team failure wakes discovery without claiming a cancelled order; receipt recovery does not take the team scope', async t => {
+  const { lane, live, pages, team, started, errors } = await dualInbox(t)
+  live.slots = new SkillExecutionSlots(4, 4, 1)
+  const saved = { ...team, executionId: 'saved' }, cancelled = { ...team, executionId: 'cancelled' }
+  const node = lane.teamNode, receipt = Promise.withResolvers(), first = Promise.withResolvers()
+  delete node.execute // use the real journal and claim path; stop before sandbox startup
+  assert.ok(node.journal.claim(saved))
+  node.journal.remember(saved, { bindingDigest: 'a'.repeat(64), workEpoch: '1', nativeEpoch: '1' })
+  const request = lane.request
+  lane.request = (path, ...args) => path.endsWith('/team/receipt') ? receipt.promise : request(path, ...args)
+  node.attempt = async c => { started.push(c.executionId); await first.promise }
+  let wakes = 0
+  live.wake = () => { wakes++ }
+  pages.ordinary = () => ({ items: [] })
+  pages.team = () => ({ items: [saved, team, cancelled] })
+  assert.deepEqual(await lane.poll({ live }), { status: 'PROGRESSED', processed: 2, deferred: 1, executionErrors: [] })
+  assert.deepEqual(started, [team.executionId])
+  assert.equal(lane.jobs.has(saved.executionId), true)
+  pages.team = () => ({ items: [] })
+  first.reject(Object.assign(new Error(), { code: 'SKILL_TEAM_INACTIVE' }))
+  await lane.jobs.get(team.executionId)
+  assert.equal(wakes, 1)
+  assert.equal((await lane.poll({ live })).status, 'IDLE')
+  receipt.resolve({ disposition: 'STAGED', receiptId: 'receipt' })
+  await Promise.all(lane.jobs.values())
+  assert.deepEqual(errors, [{ executionId: team.executionId, code: 'SKILL_TEAM_INACTIVE' }])
+  assert.deepEqual(started, [team.executionId])
+  assert.deepEqual(node.journal.unresolved(), [])
+  assert.ok(node.journal.claim(cancelled), 'waiting must not have written a no-replay marker')
+  assert.equal(live.slots.active.size + live.slots.waiters.size + lane.busyScopes.size + lane.jobs.size, 0)
+})
 
 function discoveryClock(lane, live) {
   let now = 0, timer = null, current = true
