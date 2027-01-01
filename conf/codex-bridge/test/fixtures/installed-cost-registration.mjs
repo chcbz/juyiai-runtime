@@ -40,7 +40,7 @@ export async function registerInstalledCosts({ scope, fence, root }, registry, s
   const activation = channel.executors[0].activate()
   await Promise.race([channel.opened(), activation])
   activation.catch(() => {}) // EOF may abort an incomplete exchange; caller asserts the wire sequence.
-  let inbox
+  let inbox, processor, rejection, saved
   return {
     // Preserve the registered adapter and its session fence. Test delivery, never run a model.
     async receiveChat(bytes) {
@@ -49,10 +49,13 @@ export async function registerInstalledCosts({ scope, fence, root }, registry, s
         const { AgentMessageProcessor, PersistentCommandInbox, PersistentChatInbox, ChatAckOutbox } = await import('../../agent-client.mjs')
         const options = { profile: state.profile, rootDir: resolve(root, 'discussion') }
         inbox = new PersistentChatInbox(options)
-        const processor = new AgentMessageProcessor({ profile: state.profile, inbox: new PersistentCommandInbox(options),
-          chatInbox: inbox, chatAckOutbox: new ChatAckOutbox(options), sendFn: state.transport.send })
+        const { offlineDiscussion } = await import('./offline-discussion.mjs')
+        processor = new AgentMessageProcessor({ profile: state.profile, inbox: new PersistentCommandInbox(options),
+          chatInbox: inbox, chatAckOutbox: new ChatAckOutbox(options), sendFn: state.transport.send,
+          runChat: offlineDiscussion(state, resolve(root, 'empty-chat')), onReject: error => { rejection = error } })
         processor.start({ drain: false })
-        state.handleFrame = frame => {
+        state.handleFrame = async frame => {
+          if (frame.type === 'agent_message_saved') return (saved = await processor.handle(frame))
           if (frame.messageType !== 'chat.message' || frame.ackRequired !== true) throw new Error('BRIDGE_CHAT_REQUIRED')
           return processor.handle(frame)
         }
@@ -70,6 +73,30 @@ export async function registerInstalledCosts({ scope, fence, root }, registry, s
       await channel.tick()
       if (!channel.logs.slice(start).some(row => row.event === 'runtime-control-receipt' && row.type === 'chat_dispatch_acknowledged'))
         throw Object.assign(new Error('Missing dispatch receipt'), { code: 'BRIDGE_CHAT_RECEIPT_MISSING' })
+    },
+    async drainChat() {
+      const wire = [], socket = channel.sockets[0]
+      socket.observeWire = bytes => wire.push(Buffer.from(bytes).toString('base64'))
+      // Withhold all API receipts until the offline turns have reached durable recovery.
+      try {
+        processor.resume()
+        await channel.tick()
+        if (rejection) throw rejection
+        if (inbox.count('pending') || inbox.count('processing')) throw new Error('Offline drain incomplete')
+        return { wire, unconfirmed: inbox.count('recovery') }
+      } finally {
+        processor.pause()
+        delete socket.observeWire
+      }
+    },
+    async confirmFinal(bytes) {
+      saved = null
+      channel.sockets[0].emit('message', bytes)
+      await channel.tick()
+      if (saved?.kind !== 'chat-final-saved') throw rejection || new Error('Missing final receipt')
+      const record = inbox.findByKey(saved.key).record
+      return { status: saved.status, state: record.state, persistence: record.result.serverPersistence,
+        messageId: record.finalConfirmation.persistedMessageId, unconfirmed: inbox.count('recovery') }
     },
     async acknowledge(bytes) {
       channel.sockets[0].emit('message', bytes)
