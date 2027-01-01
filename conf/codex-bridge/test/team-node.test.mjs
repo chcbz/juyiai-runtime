@@ -629,3 +629,55 @@ test('failed cold probe withdraws only team supply; ordinary discovery still com
   assert.deepEqual(f.templates, [[], []])
   assert.deepEqual(f.calls, ['/commands', '/commands'])
 })
+
+test('no space for the probe withdraws templates without blocking ordinary discovery', async t => {
+  const f = fake(t, { hook: ({ step, reply }) => {
+    if (!step.headers['Team-Protocol']) return reply({ items: [] })
+  } }), lane = f.lane()
+  lane.teamOnly = false
+  await lane.poll({ discover: false })
+  const inputs = t.mock.method(lane.teamNode.journal, 'inputs', () => {
+    throw Object.assign(new Error(), { code: 'ENOSPC' })
+  })
+  for (let i = 0; i < 2; i++) {
+    const report = await lane.poll()
+    assert.equal(report.status, 'PARTIAL')
+    assert.equal(report.processed, 0)
+  }
+  assert.deepEqual(f.trace.map(s => s.headers['Team-Protocol']), [null, 'team-node-1', null, 'team-node-1'])
+  assert.deepEqual(f.templates, [[], [], [], []])
+  assert.deepEqual(f.calls, Array(4).fill('/commands'))
+  assert.equal(inputs.mock.callCount(), 1)
+  inputs.mock.restore()
+  lane.teamNode.stop()
+  f.items = []
+  t.mock.method(lane.teamNode.journal, 'inputs', () => {
+    throw Object.assign(new Error(), { code: 'SKILL_STORE_UNSAFE' })
+  })
+  await assert.rejects(lane.poll(), { code: 'SKILL_STORE_UNSAFE' })
+})
+
+test('storage exhaustion after claim retires cached readiness without replaying the claim', async t => {
+  const f = fake(t), lane = f.lane()
+  let now = 0
+  lane.now = () => now
+  f.items = []
+  assert.equal((await lane.poll()).status, 'IDLE')
+  assert.equal(f.templates[0].length, 1)
+  lane.teamDiscoveryAt = 120000
+  const inputs = t.mock.method(lane.teamNode.journal, 'inputs', () => {
+    throw Object.assign(new Error(), { code: 'EDQUOT' })
+  })
+  f.items = [f.cmd]
+  statusOf(await lane.poll(), 'SKILL_TEAM_UNCONFIRMED')
+  assert.equal(lane.teamDiscoveryAt, 0)
+  inputs.mock.restore()
+  await assert.rejects(lane.poll(), { code: 'SKILL_TEAM_ISOLATION_UNAVAILABLE' })
+  assert.deepEqual(f.templates[2], [])
+  assert.equal((await lane.poll({ discover: false })).status, 'IDLE')
+  now = 120000
+  await lane.poll()
+  assert.deepEqual(f.templates[3], f.templates[0])
+  assert.deepEqual(f.calls, Array(4).fill('/commands'))
+  assert.deepEqual(f.files, {})
+})
