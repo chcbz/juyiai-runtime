@@ -38,10 +38,12 @@ function worker(directory, signal) {
     '--ro-bind',synthetic,'/synthetic.py','--ro-bind',directory,'/inputs','--remount-ro','/',
     '--','/usr/bin/python3','-ISB','/synthetic.py']
   const child = spawn('/usr/bin/bwrap', args, { cwd: '/', env: { LANG: 'C.UTF-8' }, stdio: ['pipe','pipe','ignore'] })
+  let launchError
   const kill = () => child.kill('SIGKILL')
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
   const closed = new Promise(resolve => child.once('close', resolve))
-  child.on('error', kill); child.stdin.on('error', kill); child.stdout.on('error', kill)
+  child.on('error', error => { launchError = error.code; kill() })
+  child.stdin.on('error', kill); child.stdout.on('error', kill)
   signal.addEventListener('abort', kill, { once: true })
   if (signal.aborted) kill()
   async function read() {
@@ -50,7 +52,17 @@ function worker(directory, signal) {
     return parseStrictJson(line.value, { integerTokensOnly: true })
   }
   return {
-    async ready() { requireTeam((await read()).ready === true, isolation) },
+    async ready() {
+      // Bound only the empty handshake, never a lease, material read or execution.
+      let expired = false
+      const timer = setTimeout(() => { expired = true; kill() }, 5000)
+      try {
+        const message = await read()
+        requireTeam(!expired && message.ready === true, isolation)
+      } catch {
+        throw Object.assign(new Error(isolation), { code: expired ? 'ETIMEDOUT' : launchError })
+      } finally { clearTimeout(timer) }
+    },
     async prepare({ template, kind, nodeId, inputManifest, retained, outputPorts }) {
       child.stdin.write(JSON.stringify({ template, kind, nodeId, inputManifest, retained, outputPorts }) + '\n')
       requireTeam((await read()).supported === true, isolation)
@@ -68,6 +80,26 @@ function worker(directory, signal) {
       return result
     },
     async close() { signal.removeEventListener('abort', kill); kill(); await closed }
+  }
+}
+
+// Only a closed local diagnosis may survive the startup boundary. In particular,
+// an early worker exit does not prove any specific host policy denied it.
+async function openSandbox(directory, signal) {
+  let adapter
+  try {
+    adapter = worker(directory, signal)
+    await adapter.ready()
+    requireTeam(!signal.aborted, inactive)
+    return adapter
+  } catch (error) {
+    await adapter?.close()
+    requireTeam(!signal.aborted, inactive)
+    const code = storageFull(error) ? 'SKILL_TEAM_STORAGE_FULL'
+      : error.code === 'ENOENT' ? 'SKILL_TEAM_DEPENDENCY_MISSING'
+      : ['EACCES', 'EPERM'].includes(error.code) ? 'SKILL_TEAM_LAUNCH_DENIED'
+      : error.code === 'ETIMEDOUT' ? 'SKILL_TEAM_HANDSHAKE_TIMEOUT' : 'SKILL_TEAM_HANDSHAKE_FAILED'
+    throw Object.assign(new Error(isolation), { code: isolation, cause: { code } })
   }
 }
 
@@ -148,22 +180,21 @@ export class TeamNode {
       : Math.min(now + readinessWindow, this.readiness.until)
     return cached
   }
-  rememberReadiness(ready, at) {
-    this.readiness = { fence: this.lane.registry.fence, ready, until: at + readinessWindow }
+  rememberReadiness(ready, at, cause) {
+    this.readiness = { fence: this.lane.registry.fence, ready, until: at + readinessWindow, cause }
   }
   async probeIsolation(call) {
     this.check(call)
     const now = this.lane.now()
-    const signal = AbortSignal.any([call.signal, AbortSignal.timeout(5000)])
-    let dir, adapter, ready = false
+    let dir, adapter, cause
     try {
       dir = this.journal.inputs()
-      adapter = worker(dir, signal)
-      await adapter.ready()
-      ready = !signal.aborted
+      adapter = await openSandbox(dir, call.signal)
     } catch (error) {
       // Capacity loss is a failed probe. Never downgrade an unsafe journal.
-      if (!dir && !storageFull(error)) throw error
+      if (storageFull(error)) cause = { code: 'SKILL_TEAM_STORAGE_FULL' }
+      else if (error.code === isolation) cause = error.cause
+      else throw error
     } finally {
       await adapter?.close()
       if (dir) rmSync(dir, { recursive: true, force: true })
@@ -171,8 +202,8 @@ export class TeamNode {
     this.check(call)
     // A concurrent job may have run out of space during this handshake.
     if (this.cachedReadiness() === false) return false
-    this.rememberReadiness(ready, now)
-    return ready
+    this.rememberReadiness(!!adapter, now, cause)
+    return !!adapter
   }
   flushWake() {
     if (this.lane.active || !this.lateWake) return
@@ -323,7 +354,8 @@ export class TeamNode {
     } catch (error) {
       if (!call.signal.aborted && (error?.code === isolation || storageFull(error))) {
         // A successful empty probe cannot disprove a failed material write.
-        if (storageFull(error)) this.rememberReadiness(false, this.lane.now())
+        if (storageFull(error)) this.rememberReadiness(false, this.lane.now(), { code: 'SKILL_TEAM_STORAGE_FULL' })
+        else if (error.cause) this.rememberReadiness(false, this.lane.now(), error.cause)
         else if (this.cachedReadiness() !== false) this.readiness = null
         this.lane.teamDiscoveryAt = 0
         call.live?.wake()
@@ -349,8 +381,9 @@ export class TeamNode {
     let dir = this.journal.inputs()
     let adapter, fence, binding, recorded = false, executing = false
     try {
-      adapter = worker(dir, signal)
-      await adapter.ready()
+      adapter = await openSandbox(dir, signal)
+      // The declaration may have expired or been withdrawn during startup.
+      requireTeam(this.cachedReadiness(), inactive)
       fence = await lease.acquire()
       const context = await request('/team/context', fence)
       binding = validateContext(context, command, fence)

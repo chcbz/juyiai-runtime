@@ -288,10 +288,11 @@ export class SkillConversationLane extends SkillUsageDelivery {
           // Keep hot GETs in the same scheduling turn as ordinary discovery.
           call.teamReady = this.teamNode.beginDiscovery(call) ?? await this.teamNode.probeIsolation(call)
           this.teamNode.check(call)
+          if (!call.teamReady) call.cause = this.teamNode.readiness?.cause
         }
         const requestedAtMs = Date.now(), started = performance.now()
         const page = await this.request(`${BASE}/commands`, 'GET', undefined, [200], call)
-        if (team && !call.teamReady) fail('SKILL_TEAM_ISOLATION_UNAVAILABLE')
+        if (team && !call.teamReady) fail('SKILL_TEAM_ISOLATION_UNAVAILABLE', call.cause)
         if (!object(page) || !Array.isArray(page.items) || page.items.length > 16) fail('SKILL_INBOX_INVALID')
         return { team, items: page.items, requestedAtMs, returnedAtMs: Date.now(), requestMs: performance.now() - started }
       }

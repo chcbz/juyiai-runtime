@@ -7,6 +7,7 @@ import { resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { SkillConversationLane } from '../skill-conversation.mjs'
 import { skillDigest, skillHash } from '../skill-executor.mjs'
+import { nativePollDiagnostic } from '../native-poll-diagnostic.mjs'
 import { encodeHttpRequest } from '../api-envelope.mjs'
 
 const command = { schema: 'team-node-1', commandId: 'cmd1', messageId: 'msg1', executionId: 'exec1', runId: 'run1', actorAgentId: 'u1' }
@@ -582,6 +583,79 @@ test('real session binding selects the new lane only for explicit loopback; miss
   assert.equal(remote.teamInstallation, undefined)
 })
 
+async function withLaunch(t, launch, check) {
+  const cp = await import('node:child_process')
+  const { syncBuiltinESMExports } = await import('node:module')
+  const original = cp.spawn
+  const mock = t.mock.method(cp.default, 'spawn', (...args) => launch(original, ...args))
+  syncBuiltinESMExports()
+  try { await check() } finally { mock.mock.restore(); syncBuiltinESMExports() }
+}
+
+async function withdrawn(lane, cause) {
+  await assert.rejects(lane.poll(), error => {
+    assert.equal(error.code, 'SKILL_TEAM_ISOLATION_UNAVAILABLE')
+    assert.deepEqual(error.cause, { code: cause })
+    assert.deepEqual(nativePollDiagnostic(error), { stage: 'native-conversation-poll', cause })
+    return true
+  })
+}
+
+test('missing or inaccessible sandbox withdraws without exposing launcher diagnostics', async t => {
+  for (const missing of [true, false]) {
+    const f = fake(t), lane = f.lane()
+    const path = missing ? resolve(f.root, 'private-missing-tool') : f.root
+    await withLaunch(t, spawn => spawn(path, [], { env: {} }), async () => {
+      await withdrawn(lane, missing ? 'SKILL_TEAM_DEPENDENCY_MISSING' : 'SKILL_TEAM_LAUNCH_DENIED')
+    })
+    assert.deepEqual(f.templates, [[]])
+    assert.deepEqual(f.calls, ['/commands'])
+    assert.ok(!readdirSync(f.root, { recursive: true }).some(n => n.includes('/inputs-')))
+  }
+})
+
+test('a stalled new worker releases the lane and withdraws before a lease without replay', async t => {
+  const f = fake(t), lane = f.lane()
+  let now = 0, child
+  lane.now = () => now
+  f.items = []
+  await lane.poll()
+  f.items = [f.cmd]
+  await withLaunch(t, spawn => (child = spawn('/bin/sleep', ['15'], { env: {} })), async () => {
+    statusOf(await lane.poll(), 'SKILL_TEAM_ISOLATION_UNAVAILABLE')
+    assert.equal(child.signalCode, 'SIGKILL')
+    await withdrawn(lane, 'SKILL_TEAM_HANDSHAKE_TIMEOUT')
+  })
+  assert.equal(lane.teamDiscoveryAt, 0)
+  assert.deepEqual(f.templates[2], [])
+  assert.ok(!readdirSync(f.root, { recursive: true }).some(n => n.includes('/inputs-')))
+  now = 120000
+  await lane.poll()
+  assert.deepEqual(f.templates[3], f.templates[0])
+  assert.deepEqual(f.calls, Array(4).fill('/commands'))
+  assert.deepEqual(f.files, {})
+})
+
+test('expiry or withdrawal during worker startup fences the first lease', async t => {
+  for (const expired of [true, false]) {
+    const f = fake(t), lane = f.lane()
+    let now = 0
+    lane.now = () => now
+    f.items = []
+    await lane.poll()
+    f.items = [f.cmd]
+    await withLaunch(t, (spawn, ...args) => {
+      const child = spawn(...args)
+      if (expired) now = 120000
+      else lane.teamNode.rememberReadiness(false, now)
+      return child
+    }, async () => statusOf(await lane.poll(), 'SKILL_TEAM_INACTIVE'))
+    assert.deepEqual(f.calls, ['/commands', '/commands'])
+    assert.equal(lane.teamNode.journal.claim(f.cmd), false)
+    assert.ok(!readdirSync(f.root, { recursive: true }).some(n => n.includes('/inputs-')))
+  }
+})
+
 test('sandbox readiness expires, withdraws without taking stale work and recovers on a fresh session', async t => {
   const f = fake(t), lane = f.lane()
   f.items = []
@@ -589,29 +663,25 @@ test('sandbox readiness expires, withdraws without taking stale work and recover
   lane.now = () => now
   assert.equal((await lane.poll()).status, 'IDLE')
   assert.equal(f.templates[0].length, 1)
-  const cp = await import('node:child_process')
-  const { syncBuiltinESMExports } = await import('node:module')
-  const original = cp.spawn, called = []
-  const mock = t.mock.method(cp.default, 'spawn', (bin, args) => {
+  const called = []
+  await withLaunch(t, (spawn, bin, args) => {
     called.push([bin, args.includes('--unshare-all')])
-    return original('/usr/bin/false', [], { env: {} })
-  })
-  syncBuiltinESMExports()
-  try {
+    return spawn('/usr/bin/false', [], { env: {} })
+  }, async () => {
     now = 119999
     await lane.poll()
     assert.deepEqual(f.templates[1], f.templates[0])
     assert.deepEqual(called, [])
     now++
     f.items = [f.cmd] // Even an obsolete response must not create a journal claim.
-    await assert.rejects(lane.poll(), { code: 'SKILL_TEAM_ISOLATION_UNAVAILABLE' })
-    await assert.rejects(lane.poll(), { code: 'SKILL_TEAM_ISOLATION_UNAVAILABLE' })
+    await withdrawn(lane, 'SKILL_TEAM_HANDSHAKE_FAILED')
+    await withdrawn(lane, 'SKILL_TEAM_HANDSHAKE_FAILED')
     assert.deepEqual(f.templates.slice(2), [[], []])
     assert.deepEqual(called, [['/usr/bin/bwrap', true]])
     assert.deepEqual(f.calls, Array(4).fill('/commands'))
     assert.equal((await lane.poll({ discover: false })).status, 'IDLE')
     assert.ok(!readdirSync(f.root, { recursive: true }).some(n => n.includes('/inputs-')))
-  } finally { mock.mock.restore(); syncBuiltinESMExports() }
+  })
   lane.teamNode.stop()
   assert.equal((await lane.poll()).status, 'PROGRESSED')
   assert.deepEqual(f.templates[4], f.templates[0])
@@ -672,7 +742,7 @@ test('storage exhaustion after claim retires cached readiness without replaying 
   statusOf(await lane.poll(), 'SKILL_TEAM_UNCONFIRMED')
   assert.equal(lane.teamDiscoveryAt, 0)
   inputs.mock.restore()
-  await assert.rejects(lane.poll(), { code: 'SKILL_TEAM_ISOLATION_UNAVAILABLE' })
+  await withdrawn(lane, 'SKILL_TEAM_STORAGE_FULL')
   assert.deepEqual(f.templates[2], [])
   assert.equal((await lane.poll({ discover: false })).status, 'IDLE')
   now = 120000
