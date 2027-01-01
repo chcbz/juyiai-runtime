@@ -125,6 +125,12 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
         case 'refreshCosts':
           if (!registration) fail('BRIDGE_REGISTRATION_REQUIRED')
           await registration.refresh(); break
+        case 'receiveChat':
+          if (!registration) fail('BRIDGE_REGISTRATION_REQUIRED')
+          output({ kind: 'chatAck', ...await registration.receiveChat(bytes(input.wireBase64)) }); break
+        case 'confirmChat':
+          if (!registration) fail('BRIDGE_REGISTRATION_REQUIRED')
+          await registration.confirmChat(bytes(input.wireBase64)); break
         case 'catalog': await publishCatalog(); break
         case 'restart': boot(input.fence); await publishCatalog(); break
         case 'replay': {

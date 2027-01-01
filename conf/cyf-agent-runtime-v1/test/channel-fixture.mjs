@@ -60,6 +60,7 @@ export async function channelFixture(t, { ackRegistration = true, registrationWi
     }
     send(bytes) {
       const frame = fromAgentWire(bytes); this.sent.push(frame);if(frame.messageType==='runtime.task.configuration.measured')this.measuredWire=bytes;
+      if (frame.messageType === 'chat.dispatch.ack') this.chatAckWire = bytes;
       if (frame.messageType === 'agent.register') registrationWire?.(bytes);
       if (frame.messageType === 'agent.register' && ackRegistration) queueMicrotask(() => this.receive({ type: 'agent_registered',
         messageId: frame.messageId, agentId: frame.agentId, runtimeInstanceId: frame.runtimeInstanceId,

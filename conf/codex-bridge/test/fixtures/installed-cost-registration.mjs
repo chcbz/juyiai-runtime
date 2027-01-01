@@ -40,7 +40,37 @@ export async function registerInstalledCosts({ scope, fence, root }, registry, s
   const activation = channel.executors[0].activate()
   await Promise.race([channel.opened(), activation])
   activation.catch(() => {}) // EOF may abort an incomplete exchange; caller asserts the wire sequence.
+  let inbox
   return {
+    // Preserve the registered adapter and its session fence. Test delivery, never run a model.
+    async receiveChat(bytes) {
+      if (!state.registration.registered) throw new Error('BRIDGE_REGISTRATION_REQUIRED')
+      if (!inbox) {
+        const { AgentMessageProcessor, PersistentCommandInbox, PersistentChatInbox, ChatAckOutbox } = await import('../../agent-client.mjs')
+        const options = { profile: state.profile, rootDir: resolve(root, 'discussion') }
+        inbox = new PersistentChatInbox(options)
+        const processor = new AgentMessageProcessor({ profile: state.profile, inbox: new PersistentCommandInbox(options),
+          chatInbox: inbox, chatAckOutbox: new ChatAckOutbox(options), sendFn: state.transport.send })
+        processor.start({ drain: false })
+        state.handleFrame = frame => {
+          if (frame.messageType !== 'chat.message' || frame.ackRequired !== true) throw new Error('BRIDGE_CHAT_REQUIRED')
+          return processor.handle(frame)
+        }
+      }
+      const socket = channel.sockets[0]
+      socket.chatAckWire = null
+      socket.emit('message', bytes)
+      await channel.tick()
+      if (!socket.chatAckWire) throw Object.assign(new Error('Missing durable acknowledgment'), { code: 'BRIDGE_CHAT_ACK_MISSING' })
+      return { wireBase64: Buffer.from(socket.chatAckWire).toString('base64'), pending: inbox.listPending().length }
+    },
+    async confirmChat(bytes) {
+      const start = channel.logs.length
+      channel.sockets[0].emit('message', bytes)
+      await channel.tick()
+      if (!channel.logs.slice(start).some(row => row.event === 'runtime-control-receipt' && row.type === 'chat_dispatch_acknowledged'))
+        throw Object.assign(new Error('Missing dispatch receipt'), { code: 'BRIDGE_CHAT_RECEIPT_MISSING' })
+    },
     async acknowledge(bytes) {
       channel.sockets[0].emit('message', bytes)
       await channel.tick()
