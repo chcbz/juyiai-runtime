@@ -20,6 +20,7 @@ const terminal = new Set(['STAGED','ADOPTED','SUBMITTED','REJECTED','LATE'])
 const uncertain = 'SKILL_TEAM_RECONCILING'
 const inactive = 'SKILL_TEAM_INACTIVE'
 const isolation = 'SKILL_TEAM_ISOLATION_UNAVAILABLE'
+const readinessWindow = 120000
 const storageFull = error => ['ENOSPC', 'EDQUOT'].includes(error?.code)
 const delay = ms => Math.min(2147483647, Math.max(1, Math.floor(ms)))
 
@@ -135,12 +136,20 @@ export class TeamNode {
   }
   // Probe only the real sandbox startup handshake. No command, material,
   // claim, lease or START is involved. Hints reuse one renewal window.
-  cachedReadiness() {
+  cachedReadiness(now = this.lane.now()) {
     const cached = this.readiness
-    if (cached && cached.fence === this.lane.registry.fence && this.lane.now() < cached.until) return cached.ready
+    if (cached && cached.fence === this.lane.registry.fence && now < cached.until) return cached.ready
+  }
+  beginDiscovery(call) {
+    const now = this.lane.now(), cached = this.cachedReadiness(now)
+    // A GET reusing either result must not grant another window to that probe.
+    // Arm before awaiting the handshake so even a stalled read can be retired.
+    if (call.live) this.lane.teamDiscoveryAt = cached === undefined ? now + readinessWindow
+      : Math.min(now + readinessWindow, this.readiness.until)
+    return cached
   }
   rememberReadiness(ready, at) {
-    this.readiness = { fence: this.lane.registry.fence, ready, until: at + 120000 }
+    this.readiness = { fence: this.lane.registry.fence, ready, until: at + readinessWindow }
   }
   async probeIsolation(call) {
     this.check(call)

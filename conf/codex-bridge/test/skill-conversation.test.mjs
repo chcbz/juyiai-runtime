@@ -1480,3 +1480,82 @@ test('mixed discovery defers late wake until idle and drops both blocked reads o
   assert.deepEqual(started, ['pwe_1'])
   assert.equal(wakes, 1)
 })
+
+test('a last-millisecond ordinary hint cannot extend either team readiness result', async t => {
+  for (const initial of [true, false]) {
+    const { lane, live, pages, requests, started, errors } = await dualInbox(t)
+    const clock = discoveryClock(lane, live), node = lane.teamNode
+    const advertised = [], probes = []
+    pages.ordinary = pages.team = () => ({ items: [] })
+    const request = lane.request
+    lane.request = (...args) => {
+      if (args[4]?.teamNode) advertised.push(args[4].teamReady)
+      return request(...args)
+    }
+    node.readiness = null
+    node.probeIsolation = async () => {
+      const ready = probes.length ? !initial : initial
+      probes.push(lane.now())
+      node.rememberReadiness(ready, lane.now())
+      return ready
+    }
+    await clock.loop.start()
+    clock.loop.arm(119999)
+    await clock.tick(119999)
+    clock.loop.wake()
+    await clock.tick(119999)
+    assert.deepEqual(probes, [0])
+    assert.deepEqual(advertised, [initial, initial])
+    await clock.tick(120000)
+    assert.deepEqual(probes, [0, 120000])
+    assert.deepEqual(advertised, [initial, initial, !initial])
+    assert.deepEqual(requests, ['ordinary', 'team', 'ordinary', 'team', 'team'])
+    assert.deepEqual(started, [])
+    assert.deepEqual(errors.map(e => e.code), Array(initial ? 1 : 2).fill('SKILL_TEAM_ISOLATION_UNAVAILABLE'))
+    assert.equal(clock.timer().at, 240000)
+    clock.loop.stop()
+  }
+})
+
+test('a delayed team page cannot claim after expiry or withdrawal but saved receipts still reconcile', async t => {
+  for (const expired of [true, false]) {
+    const { lane, live, pages, started, errors, team } = await dualInbox(t)
+    const node = lane.teamNode, late = Promise.withResolvers(), wake = Promise.withResolvers()
+    const saved = { ...team, executionId: 'saved' }
+    let now = 0, receipts = 0
+    lane.now = () => now
+    node.rememberReadiness(true, now)
+    live.wake = wake.resolve
+    pages.ordinary = () => ({ items: [] })
+    pages.team = () => late.promise
+    delete node.execute
+    node.attempt = async c => started.push(c.executionId)
+    const request = lane.request
+    lane.request = (path, ...args) => {
+      if (!path.endsWith('/team/receipt')) return request(path, ...args)
+      receipts++
+      return { disposition: 'STAGED', receiptId: 'receipt' }
+    }
+    assert.equal((await lane.poll({ live })).status, 'IDLE')
+    assert.ok(node.journal.claim(saved))
+    node.journal.remember(saved, { bindingDigest: 'a'.repeat(64), workEpoch: '1', nativeEpoch: '1' })
+    if (expired) now = 120000
+    else node.rememberReadiness(false, now)
+    late.resolve({ items: [team, saved] })
+    await wake.promise
+    const report = await lane.poll({ live })
+    await Promise.all(lane.jobs.values())
+    assert.equal(report.processed, 1)
+    assert.equal(report.deferred, 1)
+    assert.equal(receipts, 1)
+    assert.deepEqual(node.journal.unresolved(), [])
+    assert.deepEqual(started, [])
+    assert.equal(live.slots.active.size + live.slots.waiters.size, 0)
+    node.rememberReadiness(true, now)
+    pages.team = () => ({ items: [team] })
+    assert.equal((await lane.poll({ live })).processed, 1)
+    await Promise.all(lane.jobs.values())
+    assert.deepEqual(started, [team.executionId], 'the stale page must not burn the claim')
+    assert.deepEqual(errors, [])
+  }
+})

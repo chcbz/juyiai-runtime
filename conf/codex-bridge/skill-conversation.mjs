@@ -283,13 +283,10 @@ export class SkillConversationLane extends SkillUsageDelivery {
       const teamCall = this.teamNode?.begin(live)
       const mixed = !!teamCall && !this.teamOnly
       const read = async (team, signal) => {
-        // Only an actual negotiated GET advances this deadline. Ordinary
-        // hints, saturated slots and recovery passes cannot postpone it.
-        if (team && live) this.teamDiscoveryAt = this.now() + 120000
         const call = team ? { ...teamCall, signal: signal ?? teamCall.signal } : undefined
         if (team) {
           // Keep hot GETs in the same scheduling turn as ordinary discovery.
-          call.teamReady = this.teamNode.cachedReadiness() ?? await this.teamNode.probeIsolation(call)
+          call.teamReady = this.teamNode.beginDiscovery(call) ?? await this.teamNode.probeIsolation(call)
           this.teamNode.check(call)
         }
         const requestedAtMs = Date.now(), started = performance.now()
@@ -366,6 +363,9 @@ export class SkillConversationLane extends SkillUsageDelivery {
         const team = teamScopes.has(command.executionId)
         const scopeKey = teamScopes.get(command.executionId) ?? JSON.stringify([command.scope.kind, command.scope.taskId ?? command.scope.conversationId])
         if (live && (!live.current() || this.jobs.has(command.executionId))) continue
+        // A delayed page may outlive the probe or a concurrent job may have lost isolation.
+        // Wait for fresh discovery before a new claim; journal receipts need no sandbox.
+        if (scopeKey === 'team' && !this.teamNode.cachedReadiness()) { deferred++; continue }
         const program = command.toolPolicyRef === NATIVE_PROGRAM_POLICY
         if (live && !canStart(scopeKey, program)) {
           // Only retain scheduling keys, never a lease or executable payload.
