@@ -40,7 +40,7 @@ export async function registerInstalledCosts({ scope, fence, root }, registry, s
   const activation = channel.executors[0].activate()
   await Promise.race([channel.opened(), activation])
   activation.catch(() => {}) // EOF may abort an incomplete exchange; caller asserts the wire sequence.
-  let inbox, processor, rejection, saved
+  let inbox, processor, rejection, saved, formatText = false
   return {
     // Preserve the registered adapter and its session fence. Test delivery, never run a model.
     async receiveChat(bytes) {
@@ -50,9 +50,10 @@ export async function registerInstalledCosts({ scope, fence, root }, registry, s
         const options = { profile: state.profile, rootDir: resolve(root, 'discussion') }
         inbox = new PersistentChatInbox(options)
         const { offlineDiscussion } = await import('./offline-discussion.mjs')
+        const run = offlineDiscussion(state, resolve(root, 'empty-chat'))
         processor = new AgentMessageProcessor({ profile: state.profile, inbox: new PersistentCommandInbox(options),
           chatInbox: inbox, chatAckOutbox: new ChatAckOutbox(options), sendFn: state.transport.send,
-          runChat: offlineDiscussion(state, resolve(root, 'empty-chat')), onReject: error => { rejection = error } })
+          runChat: (message, controls) => run(message, controls, formatText), onReject: error => { rejection = error } })
         processor.start({ drain: false })
         state.handleFrame = async frame => {
           if (frame.type === 'agent_message_saved') return (saved = await processor.handle(frame))
@@ -74,11 +75,12 @@ export async function registerInstalledCosts({ scope, fence, root }, registry, s
       if (!channel.logs.slice(start).some(row => row.event === 'runtime-control-receipt' && row.type === 'chat_dispatch_acknowledged'))
         throw Object.assign(new Error('Missing dispatch receipt'), { code: 'BRIDGE_CHAT_RECEIPT_MISSING' })
     },
-    async drainChat() {
+    async drainChat(format = false) {
       const wire = [], socket = channel.sockets[0]
       socket.observeWire = bytes => wire.push(Buffer.from(bytes).toString('base64'))
       // Withhold all API receipts until the offline turns have reached durable recovery.
       try {
+        formatText = format
         processor.resume()
         await channel.tick()
         if (rejection) throw rejection
@@ -86,6 +88,7 @@ export async function registerInstalledCosts({ scope, fence, root }, registry, s
         return { wire, unconfirmed: inbox.count('recovery') }
       } finally {
         processor.pause()
+        formatText = false
         delete socket.observeWire
       }
     },

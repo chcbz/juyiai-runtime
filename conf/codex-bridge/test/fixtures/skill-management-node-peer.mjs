@@ -134,7 +134,8 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
           if (!registration) fail('BRIDGE_REGISTRATION_REQUIRED')
           await registration.confirmChat(bytes(input.wireBase64)); break
         case 'drainChat':
-          output({ kind: 'chatReplies', ...await registration.drainChat() }); break
+        case 'formatChat':
+          output({ kind: 'chatReplies', ...await registration.drainChat(input.op === 'formatChat') }); break
         case 'confirmFinal':
           output({ kind: 'chatSaved', ...await registration.confirmFinal(bytes(input.wireBase64)) }); break
         case 'catalog': await publishCatalog(); break
