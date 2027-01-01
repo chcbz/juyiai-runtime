@@ -2040,6 +2040,46 @@ test('prepared local task measurement is correlation and session bound without c
 });
 
 
+test('new skill catalog precedes measured costs; stale ACK cannot publish or replay a superseded report', async t => {
+  const expected = JSON.parse(await readFile(resolve(engineSource, 'test/fixtures/cost-profile-report.json'), 'utf8'));
+  const c = await channelFixture(t, { ackRegistration: false });
+  const state = c.states()[0], executor = c.executors[0];
+  const activation = executor.activate(); await c.opened();
+  const socket = c.sockets[0], registrations = () => socket.sent.filter(frame => frame.messageType === 'agent.register');
+  const ack = frame => socket.receive(registrationReceipt(frame));
+  ack(registrations()[0]); await activation;
+  state.costProfiles = expected.profiles.map(({ measurementSha, ...profile }) => profile);
+  const slot = state.costProfiles[0].scopePattern[0];
+  const publish = revision => {
+    state.skillExecution = { schemaVersion: 2, catalogRevision: revision, skills: [{ skillInstallationId: slot.installId,
+      skillKey: slot.skillKey, skillVersion: slot.skillVersion, packageSha256: slot.packageSha, enabled: true }] };
+    state.transport.refreshCapabilities();
+    return registrations().at(-1);
+  };
+  const first = publish('2');
+  assert.deepEqual(first.pricingProfiles, registrations()[0].pricingProfiles);
+  assert.equal(first.skillExecution.catalogRevision, '2');
+  const latest = publish('3');
+  ack(first); await c.tick(); assert.equal(registrations().length, 3);
+  assert.equal(executor.ready(), true);
+  state.costProfiles[0].revision = '2';
+  ack(latest); await c.tick();
+  const costs = registrations()[3];
+  assert.deepEqual(costs.skillExecution, latest.skillExecution);
+  assert.equal(costs.pricingProfiles.sequence, '2');
+  assert.equal(costs.pricingProfiles.profiles[0].revision, '2');
+  ack(costs); await c.tick(); assert.equal(registrations().length, 4);
+  const unchanged = publish('3'); ack(unchanged); await c.tick();
+  assert.equal(registrations().length, 5); assert.deepEqual(unchanged.pricingProfiles, costs.pricingProfiles);
+  const next = publish('4'); assert.deepEqual(next.pricingProfiles.profiles, []);
+  state.costFailure = true; ack(next); await c.tick();
+  const unavailable = registrations()[6]; assert.deepEqual(unavailable.pricingProfiles, next.pricingProfiles);
+  ack(unavailable); await c.tick(); assert.equal(registrations().length, 7);
+  state.costFailure = false; state.costProfiles = [];
+  const empty = publish('5'); ack(empty); await c.tick(); assert.equal(registrations().length, 8);
+  assert.equal(executor.ready(), true); assert.deepEqual(state.accepted, []);
+});
+
 test('authenticated registration carries generic measured costs with session-local revision and withdrawal', async t => {
   // Real transport/registration adapter; the injected engine supplies synthetic measurements.
   // The same immutable report is also consumed by the API codec fixture tests.

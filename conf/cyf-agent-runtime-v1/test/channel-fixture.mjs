@@ -115,7 +115,7 @@ export async function channelFixture(t, { ackRegistration = true, resultWorkNoti
             if (state.costFailure) throw new Error('synthetic measurement unavailable');
             return state.costProfiles ?? [];
           },
-          registrationPayload: () => ({ runtimeCapabilities: { profiles: { EXECUTE: { available: false } } } }),
+          registrationPayload: () => ({ ...(state.skillExecution ? { skillExecution: state.skillExecution } : {}), runtimeCapabilities: { profiles: { EXECUTE: { available: false } } } }),
           acceptFrame: async frame => { state.accepted.push(frame); if (normalize && !(frame.type === 'agent_message_saved' && !Object.hasOwn(frame, 'messageType'))) state.normalized.push(isManagementMessage(frame) ? parseManagementMessage(frame) : normalize(frame)); return state.handleFrame?.(frame); }, resume: async () => { state.resumed++; },
           disconnected: () => { state.paused = true; }, suspendAdmission: () => { state.paused = true; },
           close: async () => { state.closed = true; }, state: () => state

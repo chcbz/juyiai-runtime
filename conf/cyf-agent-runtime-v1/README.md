@@ -13,6 +13,15 @@ and a new-item acceptance. The installer alone does not perform these operations
 The earlier M3/UR03 acceptance lists later in this document are historical scoped
 evidence/gates, not a current declaration that all deployed hosts are unaccepted.
 
+## Installation catalog and cost registration (1.3.157)
+
+A changed skill catalog with measured costs is registered first with an empty cost
+report. Only its correlated registration ACK permits a fresh measurement and a
+follow-up registration. A newer catalog supersedes the pending one. Empty reports
+and an unchanged catalog need no additional round trip. The ACK is not pricing or
+execution authority: the API still checks every installed slot and the current
+session. Disconnect discards the catalog and cost sequence together.
+
 ## Outbound hosting transport candidate (2026-11-12)
 
 `lib/hosting-outbound.mjs` implements a per-authorization outbound HTTP worker

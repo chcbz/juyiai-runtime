@@ -109,10 +109,18 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
         return {sequence:profileSequence.toString(),profileSha256:profileSha};
       };
       const profileDigest = group => typeof group?.profileSha256 === 'string' && /^[0-9a-f]{64}$/.test(group.profileSha256) ? group.profileSha256 : null;
-      let reportCosts=costProfileReporter();
-      const pricingReport = healthy => {
-        if(healthy)try{return reportCosts(executor.pricingProfiles?.(client.currentSession) ?? []);}
-        catch { /* Invalid/unavailable measurements withdraw cost evidence, never execution permission. */ }
+      let reportCosts = costProfileReporter();
+      let confirmedCatalog = null, pendingCatalog = null, costsDeferred = false;
+      const pricingReport = (healthy, catalog) => {
+        pendingCatalog = catalog?.catalogRevision ?? null;
+        costsDeferred = false;
+        if (healthy) try {
+          const profiles = executor.pricingProfiles?.(client.currentSession) ?? [];
+          // The server validates costs before it commits this registration's catalog.
+          // Never consume a new measured sequence against the previous installation.
+          costsDeferred = pendingCatalog !== null && pendingCatalog !== confirmedCatalog && profiles.length > 0;
+          if (!costsDeferred) return reportCosts(profiles);
+        } catch { /* Missing evidence withdraws costs, never execution permission. */ }
         return reportCosts([]);
       };
       let registrationEpoch = 0;
@@ -165,10 +173,11 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
         if (!client.currentSession || socket?.readyState !== 1) return false;
         const healthy = durable(); const retainConfirmed = channelConfirmed && declaredHealthy && healthy;
         declaredHealthy = healthy; requestTypes = healthy ? executor.readyCommandTypes() : [];
-        const envelope = module.buildProtocolEnvelope('agent.register', { ...executor.registrationPayload(),
+        const capabilities = executor.registrationPayload();
+        const envelope = module.buildProtocolEnvelope('agent.register', { ...capabilities,
           ...(executor.resultWorkAvailable ? { resultWorkNotifications: 1 } : {}),
           ...(executor.messageWorkAvailable ? { messageWorkNotifications: 1 } : {}),
-          ...(executor.reconcilePositionSkills ? { positionWorkNotifications: 1 } : {}), pricingProfiles:pricingReport(healthy),
+          ...(executor.reconcilePositionSkills ? { positionWorkNotifications: 1 } : {}), pricingProfiles: pricingReport(healthy, capabilities.skillExecution),
           messageId: randomUUID(), durableStateHealthy: healthy, readyCommandTypes: requestTypes }, executor.state().profile, instanceId);
         // Updating the capability catalog is not a new authenticated connection.
         // Initial registration/disconnect/rejection still withdraw authority; health
@@ -199,7 +208,9 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
         replay = Promise.resolve().then(() => executor.resume({ heartbeat })).catch(error => logger('runtime-replay-failed', { code: error.code || 'REPLAY_FAILED' }));
         void replay.finally(() => { replay = null; });
       };
-      const disconnect = () => { resultWorkEnabled = false; models?.reset(); reportCosts=costProfileReporter();profileSequence=0n;profileSha=null;recheckProfile=null;registrationEpoch++; channelState = 'disconnected'; lastPresenceAckAt = null; registeredAt = null; serviceReadyAt = null; channelConfirmed = false; managementSession = null; observer?.disconnect(); executor.disconnected(); client.invalidateSession(); };
+      const disconnect = () => { resultWorkEnabled = false; models?.reset();
+        reportCosts = costProfileReporter(); confirmedCatalog = pendingCatalog = null; costsDeferred = false;
+        profileSequence=0n;profileSha=null;recheckProfile=null;registrationEpoch++; channelState = 'disconnected'; lastPresenceAckAt = null; registeredAt = null; serviceReadyAt = null; channelConfirmed = false; managementSession = null; observer?.disconnect(); executor.disconnected(); client.invalidateSession(); };
       const connectOnce = async signal => {
         channelState = 'connecting';
         const authStart=performance.now();
@@ -272,9 +283,16 @@ export async function createExecutionAdapterFactory({ config, instanceId, apiOri
               // The first ACK supplies owner scope. If it starts a catalog measurement,
               // activation waits for the follow-up catalog registration ACK; otherwise the
               // shared host could freeze INITIALIZED while re-registration is in flight.
+              confirmedCatalog = pendingCatalog;
               const measuring = executor.bindSkillSession?.(skillSessionBinding(payload, session)) === true;
-              if (!measuring) executor.bindResultWork?.(resultWorkEnabled);
               if (positionStartup) positionDirty = true;
+              if (costsDeferred && !measuring && admitted && declaredHealthy) {
+                // Only the correlated ACK reaches here. Re-read the current catalog and
+                // measurements; never retain or replay a report across a skill change.
+                try { if (!register()) current.close(); } catch { current.close(); }
+                return;
+              }
+              if (!measuring) executor.bindResultWork?.(resultWorkEnabled);
               if (positionWorkEnabled && !measuring && positionDirty) reconcilePositions();
               if (models && !measuring && ready()) {
                 models.registered(executor.state().profile.codexModel);
