@@ -111,6 +111,17 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
           await manager.handle(raw); await publishCatalog(); break
         }
         case 'putPackage': addPackage(input); break
+        case 'registerCosts': {
+          if (closeRegistration || settings.testExecutableReadiness) fail('BRIDGE_REGISTRATION_INVALID')
+          const { registerInstalledCosts } = await import('./installed-cost-registration.mjs')
+          registrationReply = await registerInstalledCosts(settings, registry,
+            wire => output({ kind: 'registration', wireBase64: Buffer.from(wire).toString('base64') }),
+            cleanup => { closeRegistration = cleanup })
+          break
+        }
+        case 'registrationAck':
+          if (!registrationReply) fail('BRIDGE_REGISTRATION_REQUIRED')
+          await registrationReply(bytes(input.wireBase64)); break
         case 'catalog': await publishCatalog(); break
         case 'restart': boot(input.fence); await publishCatalog(); break
         case 'replay': {

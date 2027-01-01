@@ -11,9 +11,10 @@ import { skillDigest } from '../../skill-executor.mjs'
 
 export async function registerInstalledCosts({ scope, fence, root }, registry, send, after) {
   const { installationId, hostId, runtimeInstanceId, sessionGeneration } = fence
+  if (sessionGeneration !== '1') throw new Error('BRIDGE_FIRST_SESSION_REQUIRED')
   const channel = await channelFixture({ after }, {
     ackRegistration: false, types: [], hostId, instanceId: runtimeInstanceId,
-    previousGeneration: Number(sessionGeneration) - 1,
+    previousGeneration: 0,
     firstIdentity: { installationId, tenantId: scope.tenantId, clientId: scope.clientId, canonicalAgentId: scope.agentId },
     registrationWire: send
   })
