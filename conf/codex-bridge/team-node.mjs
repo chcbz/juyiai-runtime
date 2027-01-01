@@ -20,6 +20,7 @@ const terminal = new Set(['STAGED','ADOPTED','SUBMITTED','REJECTED','LATE'])
 const uncertain = 'SKILL_TEAM_RECONCILING'
 const inactive = 'SKILL_TEAM_INACTIVE'
 const isolation = 'SKILL_TEAM_ISOLATION_UNAVAILABLE'
+const storageFull = error => ['ENOSPC', 'EDQUOT'].includes(error?.code)
 const delay = ms => Math.min(2147483647, Math.max(1, Math.floor(ms)))
 
 // Only the interpreter, its libraries, this exact adapter and a new read-only
@@ -138,24 +139,30 @@ export class TeamNode {
     const cached = this.readiness
     if (cached && cached.fence === this.lane.registry.fence && this.lane.now() < cached.until) return cached.ready
   }
+  rememberReadiness(ready, at) {
+    this.readiness = { fence: this.lane.registry.fence, ready, until: at + 120000 }
+  }
   async probeIsolation(call) {
     this.check(call)
     const now = this.lane.now()
     const signal = AbortSignal.any([call.signal, AbortSignal.timeout(5000)])
-    const dir = this.journal.inputs()
-    let adapter, ready = false
+    let dir, adapter, ready = false
     try {
+      dir = this.journal.inputs()
       adapter = worker(dir, signal)
       await adapter.ready()
       ready = !signal.aborted
-    } catch {
-      // The authenticated GET without templates withdraws earlier supply.
+    } catch (error) {
+      // Capacity loss is a failed probe. Never downgrade an unsafe journal.
+      if (!dir && !storageFull(error)) throw error
     } finally {
       await adapter?.close()
-      rmSync(dir, { recursive: true, force: true })
+      if (dir) rmSync(dir, { recursive: true, force: true })
     }
     this.check(call)
-    this.readiness = { fence: this.lane.registry.fence, ready, until: now + 120000 }
+    // A concurrent job may have run out of space during this handshake.
+    if (this.cachedReadiness() === false) return false
+    this.rememberReadiness(ready, now)
     return ready
   }
   flushWake() {
@@ -305,8 +312,10 @@ export class TeamNode {
       }
       await this.attempt(command, call)
     } catch (error) {
-      if (error?.code === isolation && !call.signal.aborted) {
-        this.readiness = null
+      if (!call.signal.aborted && (error?.code === isolation || storageFull(error))) {
+        // A successful empty probe cannot disprove a failed material write.
+        if (storageFull(error)) this.rememberReadiness(false, this.lane.now())
+        else if (this.cachedReadiness() !== false) this.readiness = null
         this.lane.teamDiscoveryAt = 0
         call.live?.wake()
       }

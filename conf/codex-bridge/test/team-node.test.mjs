@@ -681,3 +681,19 @@ test('storage exhaustion after claim retires cached readiness without replaying 
   assert.deepEqual(f.calls, Array(4).fill('/commands'))
   assert.deepEqual(f.files, {})
 })
+
+test('a late empty sandbox handshake cannot override a concurrent storage failure', async t => {
+  const f = fake(t), lane = f.lane()
+  await lane.poll({ discover: false })
+  const node = lane.teamNode
+  let wakes = 0
+  const call = node.begin({ current: () => true, wake: () => { wakes++ } })
+  const probing = node.probeIsolation(call)
+  t.mock.method(node.journal, 'claim', () => { throw Object.assign(new Error(), { code: 'ENOSPC' }) })
+  await assert.rejects(node.execute(f.cmd, call), { code: 'SKILL_TEAM_UNCONFIRMED' })
+  assert.equal(wakes, 1)
+  assert.equal(await probing, false)
+  await assert.rejects(lane.poll(), { code: 'SKILL_TEAM_ISOLATION_UNAVAILABLE' })
+  assert.deepEqual(f.calls, ['/commands'])
+  assert.deepEqual(f.templates, [[]])
+})
