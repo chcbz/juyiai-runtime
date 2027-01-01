@@ -101,6 +101,12 @@ are not imported by this bridge. Verification used Node 24.22.1; that is an
 observed toolchain, not a new version allowlist. Flow can use the existing
 package-lock install rather than introducing a separate dependency graph.
 
+Optional `registerCosts` uses the adjacent host channel test fixture and locked bridge dependencies.
+It starts an isolated registration exchange from the current instruction catalog. Pass each
+`registration` frame unmodified to the API and feed its exact `agent.registered` bytes back
+via `registrationAck` (`wireBase64`). No runner or external provider is started. The local package
+and toolchain are measured; the engine and model route are synthetic, not billable usage.
+
 Each stdin line is a **private test-control JSON object**, not a new CYF wire
 contract. The initial line must be `init`, for example (replace synthetic scope,
 fence, root and bytes with the Java fixture's exact values):

@@ -42,7 +42,7 @@ export async function fixture(t, { count = 3, sameAgentId = false, firstIdentity
 
 // M3 adapter acceptance: exact Wire r1 token-free registration and per-subject
 // lifecycle. Synthetic socket/HTTP only; no server/production claim.
-export async function channelFixture(t, { ackRegistration = true, resultWorkNotifications = null, messageWorkNotifications = null, positionWorkNotifications = null, nativeWorkNotifications = null, workspaceFileWorkNotifications = null, archiveJobDiscovery = null, chatReady = false, types = ['TASK_INVITE'], healthy = true, validateBusiness = false, firstIdentity = {}, hostId = 'stable-host', instanceId = 'boot-fixture', previousGeneration = 6, comparePrepared, measureSkills = false, sessionFailureOnce = null, reconcileSkills = false, modelSync = false } = {}) {
+export async function channelFixture(t, { ackRegistration = true, registrationWire, resultWorkNotifications = null, messageWorkNotifications = null, positionWorkNotifications = null, nativeWorkNotifications = null, workspaceFileWorkNotifications = null, archiveJobDiscovery = null, chatReady = false, types = ['TASK_INVITE'], healthy = true, validateBusiness = false, firstIdentity = {}, hostId = 'stable-host', instanceId = 'boot-fixture', previousGeneration = 6, comparePrepared, measureSkills = false, sessionFailureOnce = null, reconcileSkills = false, modelSync = false } = {}) {
   const { EventEmitter } = await import('node:events');
   const { RuntimeV1Client } = await import('../lib/runtime-client.mjs');
   const f = await fixture(t, { count: 2, firstIdentity }); f.raw.hostId=hostId; if (modelSync) await f.profile(0, {modelSync:{enabled:true}}); const config = await f.config();
@@ -60,6 +60,7 @@ export async function channelFixture(t, { ackRegistration = true, resultWorkNoti
     }
     send(bytes) {
       const frame = fromAgentWire(bytes); this.sent.push(frame);if(frame.messageType==='runtime.task.configuration.measured')this.measuredWire=bytes;
+      if (frame.messageType === 'agent.register') registrationWire?.(bytes);
       if (frame.messageType === 'agent.register' && ackRegistration) queueMicrotask(() => this.receive({ type: 'agent_registered',
         messageId: frame.messageId, agentId: frame.agentId, runtimeInstanceId: frame.runtimeInstanceId,
         installationId: frame.installationId, hostId: frame.hostId, sessionGeneration: frame.sessionGeneration,
@@ -113,9 +114,9 @@ export async function channelFixture(t, { ackRegistration = true, resultWorkNoti
           pricingProfiles: fence => {
             (state.costReads ||= []).push(fence.sessionGeneration);
             if (state.costFailure) throw new Error('synthetic measurement unavailable');
-            return state.costProfiles ?? [];
+            return state.pricingProfiles ? state.pricingProfiles(fence) : state.costProfiles ?? [];
           },
-          registrationPayload: () => ({ ...(state.skillExecution ? { skillExecution: state.skillExecution } : {}), runtimeCapabilities: { profiles: { EXECUTE: { available: false } } } }),
+          registrationPayload: () => state.registrationPayload?.() ?? ({ runtimeCapabilities: { profiles: { EXECUTE: { available: false } } } }),
           acceptFrame: async frame => { state.accepted.push(frame); if (normalize && !(frame.type === 'agent_message_saved' && !Object.hasOwn(frame, 'messageType'))) state.normalized.push(isManagementMessage(frame) ? parseManagementMessage(frame) : normalize(frame)); return state.handleFrame?.(frame); }, resume: async () => { state.resumed++; },
           disconnected: () => { state.paused = true; }, suspendAdmission: () => { state.paused = true; },
           close: async () => { state.closed = true; }, state: () => state

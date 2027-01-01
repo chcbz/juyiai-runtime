@@ -2051,8 +2051,8 @@ test('new skill catalog precedes measured costs; stale ACK cannot publish or rep
   state.costProfiles = expected.profiles.map(({ measurementSha, ...profile }) => profile);
   const slot = state.costProfiles[0].scopePattern[0];
   const publish = revision => {
-    state.skillExecution = { schemaVersion: 2, catalogRevision: revision, skills: [{ skillInstallationId: slot.installId,
-      skillKey: slot.skillKey, skillVersion: slot.skillVersion, packageSha256: slot.packageSha, enabled: true }] };
+    state.registrationPayload = () => ({ skillExecution: { schemaVersion: 2, catalogRevision: revision, skills: [{ skillInstallationId: slot.installId,
+      skillKey: slot.skillKey, skillVersion: slot.skillVersion, packageSha256: slot.packageSha, enabled: true }] } });
     state.transport.refreshCapabilities();
     return registrations().at(-1);
   };

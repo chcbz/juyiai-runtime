@@ -20,7 +20,7 @@ const bytes = value => {
   return raw
 }
 const digest = value => createHash('sha256').update(value).digest('hex')
-let settings, manager, registry
+let settings, manager, registry, registrationReply, closeRegistration
 const packages = new Map()
 const emitEnvelope = envelope => {
   const raw = JSON.stringify(toAgentWire(envelope))
@@ -136,3 +136,5 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
     output({ kind: 'error', id: input?.id ?? null, code: error.code || 'BRIDGE_REJECTED' })
   }
 }
+
+await closeRegistration?.()
