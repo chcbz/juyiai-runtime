@@ -44,7 +44,9 @@ async function discover ({ session, receipt }, origin, rootDir) {
     assert.deepEqual(result.executionErrors, [])
     assert.equal(observed.get('ordinary'), 200)
     assert.equal(observed.get('team'), 200)
-    return { ordinary: observed.get('ordinary'), team: observed.get('team'), advertised, status: result.status }
+    const probe = lane.probeStatus()
+    assert.equal(probe === 'READY', advertised)
+    return { ordinary: observed.get('ordinary'), team: observed.get('team'), advertised, status: result.status, probe }
   } finally { lane.stop() }
 }
 

@@ -422,8 +422,23 @@ test('isolated canary replays actual HTTP bodies through authenticated session+r
   assert.throws(() => teamCanary({ ...options, registrationAck: null }))
   const canary = teamCanary(options)
   statusOf(await canary.poll(), undefined)
+  assert.equal(canary.probeStatus(), 'READY')
   assert.deepEqual(seen, notice.base.map(({ response, headers, ...rest }) => rest))
   canary.stop()
+  assert.equal(canary.probeStatus(), 'SKILL_TEAM_READINESS_EXPIRED')
+  const mixed = teamCanary({ ...options, rootDir: privateRoot(t), probeEmptyOrdinary: true, send: async (url, request) => {
+    const requestId = request.headers['X-Request-Id'] ?? '00000000-0000-4000-8000-000000000001'
+    assert.equal(request.method, 'GET')
+    assert.equal(request.headers['Team-Templates'], undefined)
+    const result = new Response(JSON.stringify({ protocolVersion: 1, requestId, code: 'E0', msg: 'ok', data: { items: [] } }),
+      { headers: { 'Content-Type': 'application/json', 'X-Request-Id': requestId } })
+    return Object.defineProperty(result, 'url', { value: url.href })
+  } })
+  await withLaunch(t, spawn => spawn('/usr/bin/false', [], { env: {} }), async () => {
+    assert.equal((await mixed.poll()).status, 'PARTIAL')
+    assert.equal(mixed.probeStatus(), 'SKILL_TEAM_HANDSHAKE_FAILED')
+  })
+  mixed.stop()
   notice.base[0].response.body.data.items = [{ executionProtocolVersion: 6 }]
   seen.length = 0
   await assert.rejects(teamCanary(options).poll())
@@ -686,6 +701,31 @@ test('sandbox readiness expires, withdraws without taking stale work and recover
   assert.equal((await lane.poll()).status, 'PROGRESSED')
   assert.deepEqual(f.templates[4], f.templates[0])
   assert.equal(f.calls.filter(x => x === '/lease').length, 1)
+})
+
+test('a probe that expires or is withdrawn before discovery cannot advertise an obsolete success', async t => {
+  for (const expired of [false, true]) {
+    const f = fake(t), lane = f.lane()
+    let now = 0
+    lane.now = () => now
+    await lane.poll({ discover: false })
+    const node = lane.teamNode, probe = node.probeIsolation.bind(node)
+    const intercepted = t.mock.method(node, 'probeIsolation', async call => {
+      const ok = await probe(call)
+      assert.equal(ok, true)
+      if (expired) now = 120000
+      else node.rememberReadiness(false, now, { code: 'SKILL_TEAM_STORAGE_FULL' })
+      return ok
+    })
+    await withdrawn(lane, expired ? 'SKILL_TEAM_READINESS_EXPIRED' : 'SKILL_TEAM_STORAGE_FULL')
+    assert.deepEqual(f.templates, [[]])
+    assert.deepEqual(f.calls, ['/commands'])
+    intercepted.mock.restore()
+    now = 120000
+    assert.equal((await lane.poll()).status, 'PROGRESSED')
+    assert.equal(f.templates[1].length, 1)
+    assert.equal(f.calls.filter(r => r === '/lease').length, 1)
+  }
 })
 
 test('failed cold probe withdraws only team supply; ordinary discovery still completes', async t => {

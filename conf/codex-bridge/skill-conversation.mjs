@@ -286,9 +286,13 @@ export class SkillConversationLane extends SkillUsageDelivery {
         const call = team ? { ...teamCall, signal: signal ?? teamCall.signal } : undefined
         if (team) {
           // Keep hot GETs in the same scheduling turn as ordinary discovery.
-          call.teamReady = this.teamNode.beginDiscovery(call) ?? await this.teamNode.probeIsolation(call)
+          if (this.teamNode.beginDiscovery(call) === undefined) await this.teamNode.probeIsolation(call)
           this.teamNode.check(call)
-          if (!call.teamReady) call.cause = this.teamNode.readiness?.cause
+          // A worker can withdraw supply while the probe continuation is waiting.
+          // Advertise the current session's readiness, not the completed promise's value.
+          const ready = this.teamNode.cachedReadiness()
+          call.teamReady = ready === true
+          if (!call.teamReady) call.cause = ready === false ? this.teamNode.readiness.cause : { code: 'SKILL_TEAM_READINESS_EXPIRED' }
         }
         const requestedAtMs = Date.now(), started = performance.now()
         const page = await this.request(`${BASE}/commands`, 'GET', undefined, [200], call)

@@ -50,6 +50,17 @@ export function teamCanary({ apiOrigin, rootDir, registrationAck, session, send,
     try { return await lane.poll() } finally {
       if (probeEmptyOrdinary) requireTeam(ordinarySeen && teamSeen)
     }
-  }, reconcile: () => lane.poll({ discover: false }),
+  },
+    // Test process only. Never return a worker error, session or unrecognised code.
+    probeStatus() {
+      const ready = lane.teamNode?.cachedReadiness()
+      if (ready === true) return 'READY'
+      if (ready === undefined) return 'SKILL_TEAM_READINESS_EXPIRED'
+      const code = lane.teamNode.readiness.cause?.code
+      requireTeam(['SKILL_TEAM_STORAGE_FULL', 'SKILL_TEAM_DEPENDENCY_MISSING', 'SKILL_TEAM_LAUNCH_DENIED',
+        'SKILL_TEAM_HANDSHAKE_TIMEOUT', 'SKILL_TEAM_HANDSHAKE_FAILED'].includes(code))
+      return code
+    },
+    reconcile: () => lane.poll({ discover: false }),
     stop() { lane.registry.fence = null; lane.teamNode?.stop() } }
 }
