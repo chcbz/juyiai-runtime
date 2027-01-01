@@ -13,12 +13,14 @@ export function offlineDiscussion(state, chatWorkdir) {
     closed: false, readback: { initialize: { capabilities: {} }, account: { account: { type: 'apiKey' } },
       config: {}, tools: { data: [] }, models: { data: [] }, schema: { ...contract, schemaContractId: contract.contractId, measured: true } },
     async startOrResumeThread() { return { threadId: randomUUID(), state: 'HOT' } },
+    async reconcileTurn() { return { status: 'ABSENT' } },
     async runTurn({ threadId, onAccepted, policy }) {
       if (!policy.outputSchema) throw new Error('Typed CHAT required')
       const turnId = randomUUID()
       onAccepted({ threadId, turnId })
-      return { threadId, turnId, content: JSON.stringify({ schemaVersion: 5, kind: 'ANSWER', text: '已收到需求，尚未交付。',
-        clarification: null, action: null, deliverable: false, deliveryRelation: null, revision: null }) }
+      return { threadId, turnId, finishReason: 'completed', content: JSON.stringify({ schemaVersion: 5, kind: 'ANSWER', text: '已收到需求，尚未交付。',
+        clarification: null, action: null, deliverable: false, deliveryRelation: null, revision: null,
+        ...(policy.outputSchema.required.includes('proposal') ? { proposal: null } : {}) }) }
     }
   }
   const sendProtocolFn = (type, payload) => state.transport.send(buildProtocolEnvelope(type, payload, profile))

@@ -11,6 +11,8 @@ import { fromAgentWire, toAgentWire } from '../../agent-message-wire.mjs'
 import { validateManagement } from '../../skill-management-wire.mjs'
 import { parseStrictJson } from '../../api-envelope.mjs'
 
+// This process uses stdout exclusively for the test protocol, not Runtime timing logs.
+console.info = () => {}
 const output = value => process.stdout.write(`${JSON.stringify(value)}\n`)
 const fail = code => { throw Object.assign(new Error(code), { code }) }
 const bytes = value => {
